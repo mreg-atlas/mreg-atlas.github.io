@@ -1,8 +1,12 @@
-// cd_edit in JavaScript: the same text as cd_edit.py byte for byte (tests/cd-compare.js), so the editor
-// works on a CellDesigner map with no Python; the master for the viewer's own build and the editor. cd_edit.py beside it is its
-// twin; a change is made in both in the same commit. The rules and their reasons are in cd_edit.py under the same names.
+// cd_edit: the editor on a CellDesigner map, through the GraphML it makes of it and the moves written back into the
+// CellDesigner text. The one master (a Python twin it once had is retired); its texts on the test set are
+// compared with the previous release's (tests/cd-compare.js and the writer tests). The rules and their reasons are in
+// cd_edit-rules.md beside it under the same names (snake_case there).
 //   graphml(cdText, off, opt) -> GraphML text;  place(cdText, graphmlText, opt) -> [CellDesigner text, shift];
-//   draw(cdText, graphmlText, opt) -> [svg, CellDesigner text, GraphML text]   (opt: { DOMParser } in Node)
+//   draw(cdText, graphmlText, opt) -> [svg, CellDesigner text, GraphML text]   (opt: { DOMParser } in Node; opt.parsed(text,
+//   doc): given the new text's parsed document, for a caller that reads the text again)
+// graphml and live read the map from opt.doc when given (the text already parsed by the caller, read only), so one parse
+// serves every reader of a text; place parses its own, as it writes into the document it reads.
 (function (root) {
   'use strict';
   var cdr = typeof module !== 'undefined' && module.exports ? require('./cdrender.js') : root.cdrender;
@@ -17,8 +21,29 @@
   var has = function (o, k) { return Object.prototype.hasOwnProperty.call(o, k); };
   function reEscape(s) { return String(s).replace(/[.*+?^${}()|[\]\\\/-]/g, '\\$&'); }
   function DP(opt) { return (opt && opt.DOMParser) || root.DOMParser; }
+  // a CellDesigner text parsed (cdrender.parse: the notes' XHTML titles renamed first), as it is where a page's cdrender is older
+  function parsed(t, opt) { return cdr.parse ? cdr.parse(t, DP(opt)) : new (DP(opt))().parseFromString(t, 'application/xml'); }
+  // a reaction's id: one with a metaid and no id (SBML requires one) is read by its metaid, as the converter reads it;
+  // rxOpen finds its start tag in the text by either
+  function rxid(rx) { return get(rx, 'id') || get(rx, 'metaid'); }
+  // the box the editor edits: an ion's circle's own square (cdrender ionBox), so its handles sit on the circle; place()
+  // writes the file's box back from it (ionBack); every other kind its box
+  function shown(A) { return A[0] === 'ION' ? cdr.ionBox(A[1]) : A[1]; }
+  // an ion's file box from the square the editor gives: moved, the file's box by as much, its width and height kept; resized,
+  // the square itself (w equal to h)
+  function ionBack(b, n) {
+    var q = cdr.ionBox(b);
+    if (Math.abs(n[2] - q[2]) < 1e-3 && Math.abs(n[3] - q[3]) < 1e-3) return [b[0] + n[0] - q[0], b[1] + n[1] - q[1], b[2], b[3]];
+    var s = Math.max(n[2], n[3]); return [n[0] + (n[2] - s) / 2, n[1] + (n[3] - s) / 2, s, s];
+  }
+  function boxed(a, box) { var b = a.slice(); b[1] = box; return b; }   // a cdrender alias entry with another box, every other field kept
+  // a species alias's tag as the file has it: by its species' class, else the other tag (a map merged from several, as
+  // ACSN's global master, may keep a complex's alias as a plain speciesAlias)
+  function spKind(T, d, i) { var k = d.alias.get(i)[0] === 'COMPLEX' ? 'complexSpeciesAlias' : 'speciesAlias', o = k === 'speciesAlias' ? 'complexSpeciesAlias' : 'speciesAlias'; return T.at(k, i) == null && T.at(o, i) != null ? o : k; }
+  function aliasOpen(kind, id) { return '<celldesigner:' + kind + '\\s[^>]*?\\bid="' + reEscape(id) + '"'; }   // an alias's opening tag, its id anywhere among the attributes
+  function rxOpen(rid) { return '<reaction [^>]*\\b(?:meta)?id="' + reEscape(rid) + '"'; }
 
-  function drawing(t, opt) { return new cdr.Drawing(t, { DOMParser: DP(opt) }); }
+  function drawing(t, opt) { return new cdr.Drawing(opt && opt.doc ? opt.doc : t, { DOMParser: DP(opt) }); }
   function num(v) { return repr(round(F(v), 6)); }
   function compartments(d) {
     var out = new Map();
@@ -61,7 +86,7 @@
     if (bp.length !== 1 || !top.length || !d.alias.has(get(bp[0], 'alias'))) return null;
     var gp = editPoints(get(top[0], 'editPoints'));
     if (!gp.length) return null;
-    var rid = get(rx, 'id'), G = gp[gp.length - 1], pa = get(bp[0], 'alias'), EB = d.end(bp[0], pa), B = EB[0];
+    var rid = rxid(rx), G = gp[gp.length - 1], pa = get(bp[0], 'alias'), EB = d.end(bp[0], pa), B = EB[0];
     var r = { id: rid, x: x, gate: true, el: top[0], top: gm.indexOf(top[0]), pa: pa, B: B, ancB: EB[1], G: G, bends: gp.slice(0, -1).map(function (p) { return fromFrame(G, B, p); }), ins: [], mods: [], links: [], gates: [], glyph: false };
     gm.forEach(function (g, j) {
       var a = get(g, 'aliases');
@@ -74,6 +99,7 @@
   }
   function lines(d, rx) {
     var x = find(rx, 's:annotation/cd:extension');
+    if (!x) return null;   // a reaction another tool added after CellDesigner (COPASI): not in the drawing, as cdrender leaves it
     var rt = find(x, 'cd:reactionType'), typ = rt ? (text(rt) || '') : null;
     var br = findall(x, 'cd:baseReactants/cd:baseReactant'), bp = findall(x, 'cd:baseProducts/cd:baseProduct');
     var mods = findall(x, 'cd:listOfModification/cd:modification');
@@ -84,12 +110,12 @@
     var EA = d.end(br[0], ra), EB = d.end(bp[0], pa), A = EA[0], B = EB[0];
     var ep = find(x, 'cd:editPoints');
     var bends = editPoints(ep ? text(ep) : '').map(function (p) { return fromFrame(A, B, p); });
-    var r = { id: get(rx, 'id'), x: x, ra: ra, pa: pa, A: A, B: B, ancA: EA[1], ancB: EB[1], bends: bends, glyph: FULL.indexOf(typ) >= 0, mods: [], links: [], gates: [] };
+    var r = { id: rxid(rx), x: x, ra: ra, pa: pa, A: A, B: B, ancA: EA[1], ancB: EB[1], bends: bends, glyph: FULL.indexOf(typ) >= 0, mods: [], links: [], gates: [] };
     if (!r.glyph) return mods.some(isGate) ? null : r;
     var line = cut(d, r, bends), cs = find(x, 'cd:connectScheme');
     var k = Math.min(cs ? I(get(cs, 'rectangleIndex', 0)) : 0, line.length - 2), P = line[k], Q = line[k + 1];
     var sq = [(P[0] + Q[0]) / 2, (P[1] + Q[1]) / 2], fl = unit(Q[0] - P[0], Q[1] - P[1]);
-    r.k = k; r.sq = sq; r.fl = fl; r.P = P; r.Q = Q;
+    r.k = k; r.sq = sq; r.fl = fl; r.P = P; r.Q = Q; r.line = line; r.run = run(line, k);
     var own = {}, ins = new Set(), shared = false;   // a gate's input: its own entry, the first of its alias and the gate's modificationType (cdrender's); others of the pair not drawn
     mods.forEach(function (m, n) {
       if (!isGate(m)) return;
@@ -123,6 +149,23 @@
       });
     });
     return r;
+  }
+  // the straight run a reaction's square sits on: from the point before its segment to the one after it, taking in the
+  // edit points next to it that lie within HOLD_TOL of that segment's line (CellDesigner keeps a square off its run's
+  // middle by such points, the hold). [s, e], indices into the line (its ends cut at the shapes); no hold: [k, k + 1].
+  // A hair over one unit: a point put exactly one unit off (Snap map to grid) reads the same when its text is read again
+  // with rounding left in it (1.0000000000011), so a drawing made again from its own GraphML writes the same file
+  var HOLD_TOL = 1.0 + 1e-6;
+  function run(line, k) {
+    var P = line[k], Q = line[k + 1], L = Math.hypot(Q[0] - P[0], Q[1] - P[1]);
+    if (L < 1e-6) return [k, k + 1];
+    var u = [(Q[0] - P[0]) / L, (Q[1] - P[1]) / L];
+    var off = function (p) { return Math.abs((p[0] - P[0]) * u[1] - (p[1] - P[1]) * u[0]); };
+    var along = function (p) { return (p[0] - P[0]) * u[0] + (p[1] - P[1]) * u[1]; };
+    var s = k, e = k + 1;
+    while (s > 0 && off(line[s - 1]) <= HOLD_TOL && along(line[s - 1]) < along(line[s])) s--;
+    while (e < line.length - 1 && off(line[e + 1]) <= HOLD_TOL && along(line[e + 1]) > along(line[e])) e++;
+    return [s, e];
   }
   function cut(d, r, bends) {
     var line = [r.A].concat(bends, [r.B]), L = line.length;
@@ -174,7 +217,7 @@
       if (r.gate) { ks.get(p).push(r.id + '|g'); gnodes[r.id + '|g'] = r.G; }
       r.gates.forEach(function (g) { ks.get(p).push(r.id + '|g' + g.n); gnodes[r.id + '|g' + g.n] = g.G; });
     });
-    var box = function (i) { return comps.has(i) ? comps.get(i)[0] : d.alias.get(i)[1]; };
+    var box = function (i) { return comps.has(i) ? comps.get(i)[0] : shown(d.alias.get(i)); };
     var out = ['<?xml version="1.0" encoding="UTF-8"?>', '<graphml xmlns="http://graphml.graphdrawing.org/xmlns" xmlns:y="http://www.yworks.com/xml/graphml">',
       '  <key for="node" id="d6" yfiles.type="nodegraphics"/>', '  <key for="edge" id="d10" yfiles.type="edgegraphics"/>',
       '  <key for="graphml" id="d7" yfiles.type="resources"/>', '  <graph edgedefault="directed" id="G">'];
@@ -201,12 +244,13 @@
       } else if (d.alias.get(i)[0] === 'COMPLEX') {
         real = '<y:GenericGroupNode configuration="com.yworks.sbgn.Complex">' + geo(b) + labels(d, i, b) + '<y:StyleProperties><y:Property name="com.yworks.sbgn.style.radiusX" value="5"/><y:Property name="com.yworks.sbgn.style.radiusY" value="5"/></y:StyleProperties>' + ZERO + ZB + '</y:GenericGroupNode>';
       } else {
-        var k = SHAPE[d.alias.get(i)[0]] || 'rectangle';
-        // a phenotype's points indented half its height, as cdrender's hexagon (the editor's outline reads indent)
-        var props = k === 'Macromolecule' ? '<y:StyleProperties><y:Property name="com.yworks.sbgn.style.radius" value="5"/></y:StyleProperties>'
-          : k === 'Phenotype' ? '<y:StyleProperties><y:Property name="com.yworks.sbgn.style.indent" value="0.5"/></y:StyleProperties>' : '';
-        // a degraded species' circle inset an eighth of its box on each side, as cdrender draws it (the editor's outline reads inset)
-        var ins = d.alias.get(i)[0] === 'DEGRADED' ? '<y:StyleProperties><y:Property name="com.yworks.sbgn.style.inset" value="0.125"/></y:StyleProperties>' : '';
+        var kd = d.alias.get(i)[0], k = SHAPE[kd] || 'rectangle', sp = function (n, v) { return '<y:StyleProperties><y:Property name="com.yworks.sbgn.style.' + n + '" value="' + v + '"/></y:StyleProperties>'; };
+        // a phenotype's points indented half its height, as cdrender's hexagon (the editor's outline reads indent); a
+        // receptor's notch a fifth of its height (cdrender outline; the editor's outline reads notch)
+        var props = kd === 'RECEPTOR' ? sp('notch', '0.2') : k === 'Macromolecule' ? sp('radius', '5') : k === 'Phenotype' ? sp('indent', '0.5') : '';
+        // a degraded species' circle inset an eighth of its box on each side, as cdrender draws it (the editor's outline
+        // reads inset); a drug's capsule, its ends a fifth of its width deep (capsule)
+        var ins = kd === 'DEGRADED' ? sp('inset', '0.125') : kd === 'DRUG' ? sp('capsule', '0.2') : kd === 'ION' ? sp('circle', '1') : '';   // an ion one measure (circle): resized as a circle
         if (k === 'ellipse' || k === 'rectangle') out.push(s + '<node id="' + escape(i) + '"><data key="d6"><y:ShapeNode>' + geo(b) + labels(d, i, b) + '<y:Shape type="' + k + '"/>' + ins + '</y:ShapeNode></data></node>');
         else out.push(s + '<node id="' + escape(i) + '"><data key="d6"><y:GenericNode configuration="com.yworks.sbgn.' + k + '">' + geo(b) + labels(d, i, b) + props + '</y:GenericNode></data></node>');
         return;
@@ -235,9 +279,9 @@
       }
       var pa = r.ancA ? port(A, r.ra) : O;
       if (!r.glyph) { edge(rid + '|a', r.ra, r.pa, pa, pb, r.bends); return; }
-      var g = rid + '|proc', k = r.k, sq = r.sq;
-      edge(rid + '|a', r.ra, g, pa, O, r.bends.slice(0, k));
-      edge(rid + '|b', g, r.pa, O, pb, r.bends.slice(k));
+      var g = rid + '|proc', k = r.k, sq = r.sq, hs = opt && opt.holds ? r.run : [k, k + 1];   // holds: the hold's points left out (place() writes them)
+      edge(rid + '|a', r.ra, g, pa, O, r.bends.slice(0, hs[0]));
+      edge(rid + '|b', g, r.pa, O, pb, r.bends.slice(hs[1] - 1));
       r.gates.forEach(function (q) { edge(rid + '|m' + q.n, rid + '|g' + q.n, g, O, [q.T[0] - sq[0], q.T[1] - sq[1]], q.bends, ' spot="' + q.spot + '"'); });
       r.mods.forEach(function (m) {
         var mp = m.anc ? port(m.M, m.alias) : O;
@@ -264,9 +308,10 @@
   }
   function iter(el, ns, name, out) { out = out || []; if (el.namespaceURI === ns && el.localName === name) out.push(el); for (var c = el.firstChild; c; c = c.nextSibling) if (c.nodeType === 1) iter(c, ns, name, out); return out; }
   function read(gtext, opt) {
-    var r = new (DP(opt))().parseFromString(gtext, 'application/xml').documentElement, boxes = new Map(), ups = new Map(), bends = new Map(), paths = new Map(), ends = new Map();
+    var r = new (DP(opt))().parseFromString(gtext, 'application/xml').documentElement, boxes = new Map(), ups = new Map(), bends = new Map(), paths = new Map(), ends = new Map(), slid = new Set();
     iter(r, GNS, 'node').forEach(function (n) {
       var g = descendant(n, YNS, 'Geometry'), p = n.parentNode;
+      if (get(n, 'slid')) slid.add(get(n, 'id'));   // a square the editor slid along its run (holds): its place written
       boxes.set(get(n, 'id'), ['x', 'y', 'width', 'height'].map(function (k) { return F(get(g, k)); }));
       while (p && p.nodeType === 1 && !(p.namespaceURI === GNS && p.localName === 'node')) p = p.parentNode;
       ups.set(get(n, 'id'), p && p.nodeType === 1 ? get(p, 'id') : null);   // the node that holds it
@@ -277,7 +322,7 @@
       var pa = descendant(e, YNS, 'Path');
       if (pa) { var q = ['sx', 'sy', 'tx', 'ty'].map(function (k) { return F(get(pa, k, 0)); }), sp = get(pa, 'spot'); if (sp) q.push(I(sp)); paths.set(get(e, 'id'), q); }
     });
-    return [boxes, ups, bends, paths, ends];
+    return [boxes, ups, bends, paths, ends, slid];
   }
   var ANCHORS = ['N', 'S', 'W', 'E', 'NE', 'NW', 'SE', 'SW', 'NNE', 'ENE', 'ESE', 'SSE', 'SSW', 'WSW', 'WNW', 'NNW'];
   var SIDES = [['', [0.0, 0.0]], ['N', [0.0, -0.5]], ['S', [0.0, 0.5]], ['W', [-0.5, 0.0]], ['E', [0.5, 0.0]]];
@@ -375,10 +420,42 @@
 
   function Text(t) { this.t = t; this.e = []; }
   Text.prototype.search = function (src, start, end) {   // re.search(src, t, start, end): the match or null
-    var re = new RegExp(src, 'g'), s = end === undefined || end === null ? this.t : this.t.slice(0, end);
-    re.lastIndex = start || 0;
-    return re.exec(s);
+    // with an end, only the window from start to end is copied (the patterns start with '<' and look nowhere before
+    // their start), never the text before it; without one, the whole text is searched in place
+    var re = new RegExp(src, 'g');
+    start = start || 0;
+    if (end === undefined || end === null) { re.lastIndex = start; return re.exec(this.t); }
+    var m = re.exec(this.t.slice(start, end));
+    if (m) m.index += start;
+    return m;
   };
+  // where the first reaction, species or alias with an id starts: one pass over the text, made on the first lookup (the text
+  // does not change while edits are collected, done() applies them), so finding all of a large map's reactions costs
+  // one reading of the file, not one per reaction. A reaction is found by its id or its metaid, as rxOpen
+  Text.prototype.at = function (kind, id) {
+    if (!this.ix) {
+      var ix = this.ix = new Map(), re = /<(reaction|species) [^>]*>/g, m, metas = [];
+      var keep = function (k, v) { if (!ix.has(k)) ix.set(k, v); };
+      // a reaction by its id first, by its metaid only where no reaction has that id: a file merged from several maps
+      // (ACSN's masters) may give one reaction metaid="re266" id="re210" and another id="re266"
+      while ((m = re.exec(this.t))) {
+        var a = /\sid="([^"]*)"/.exec(m[0]), b = m[1] === 'reaction' ? /\smetaid="([^"]*)"/.exec(m[0]) : null;
+        if (a) keep(m[1] + ' ' + a[1], m.index);
+        if (b) metas.push([m[1] + ' ' + b[1], m.index]);
+      }
+      metas.forEach(function (q) { keep(q[0], q[1]); });
+      // the aliases, as aliasOpen() finds them: their id anywhere among the attributes (Newt writes compartment= or
+      // compartmentAlias= before it)
+      var al = /<celldesigner:(speciesAlias|complexSpeciesAlias|compartmentAlias)\s[^>]*?\bid="([^"]*)"/g;
+      while ((m = al.exec(this.t))) keep(m[1] + ' ' + m[2], m.index);
+    }
+    return this.ix.get(kind + ' ' + id);
+  };
+  // an editPoints element, with or without attributes (CellDesigner may write omittedShapeIndex on it): found by
+  // EP, its points written in place with its opening tag kept
+  var EP = '<celldesigner:editPoints[\\s>]';
+  function epText(T, sp) { return T.t.slice(T.t.indexOf('>', sp[0]) + 1, sp[1]).replace(/<\/celldesigner:editPoints>$/, ''); }
+  function epPut(T, sp, txt) { T.put(sp[0], sp[1], T.t.slice(sp[0], T.t.indexOf('>', sp[0]) + 1) + txt + '</celldesigner:editPoints>'); }
   Text.prototype.span = function (open, start, end) {
     var m = this.search(open, start, end);
     if (!m) return null;
@@ -410,10 +487,18 @@
   };
   Text.prototype.put = function (a, b, nw) { if (this.t.slice(a, b) !== nw) this.e.push([a, b, nw]); };
   Text.prototype.done = function () {
-    var t = this.t;
-    this.e.map(function (q, i) { return [q, i]; }).sort(function (p, q) { return q[0][0] - p[0][0] || p[1] - q[1]; }).forEach(function (p) {
-      var q = p[0]; t = t.slice(0, q[0]) + q[2] + t.slice(q[1]);
-    });
+    var t = this.t, es = this.e.map(function (q, i) { return [q, i]; }).sort(function (p, q) { return q[0][0] - p[0][0] || p[1] - q[1]; });
+    // edits apart from one another (the usual case): the text joined once from its pieces, in place of one copy of the
+    // whole text per edit (a fitted large map rewrites thousands of places); edits that touch or share a start are
+    // applied one by one as before, last first
+    var apart = es.every(function (p, i) { return i === 0 || p[0][1] < es[i - 1][0][0]; });
+    if (apart) {
+      var out = [], at = t.length;
+      es.forEach(function (p) { var q = p[0]; out.push(t.slice(q[1], at), q[2]); at = q[0]; });
+      out.push(t.slice(0, at));
+      return out.reverse().join('');
+    }
+    es.forEach(function (p) { var q = p[0]; t = t.slice(0, q[0]) + q[2] + t.slice(q[1]); });
     return t;
   };
   function points(oldTokens, oldAbs, newAbs, frameSame, frame) {
@@ -472,7 +557,7 @@
       if (all.some(function (q, i) { return now[i] !== q[2] && !free(i); })) return;
       all.forEach(function (q, i) { if (now[i] !== q[2]) todo.push([q[3], q[2], now[i], q[4], q[5]]); });
       if (!todo.length) return;
-      var s = T.span('<reaction [^>]*\\bid="' + reEscape(rid) + '"'), gone = new Set();
+      var s = T.span(rxOpen(rid), T.at('reaction', rid)), gone = new Set();
       todo.forEach(function (q) {
         var R = ROLE[q[0]], old = q[1], a = q[2], so = sp(old), sn = sp(a);
         var el = nth(T, '<celldesigner:' + q[0] + ' ', s, q[3]);
@@ -504,7 +589,7 @@
       });
     });
     // the species' lists of the reactions they catalyse, only where the old species listed it (the file keeps them)
-    var LIST = '<celldesigner:listOfCatalyzedReactions>', spanOf = function (sid) { return T.span('<species [^>]*\\bid="' + reEscape(sid) + '"'); };
+    var LIST = '<celldesigner:listOfCatalyzedReactions>', spanOf = function (sid) { return T.span('<species [^>]*\\bid="' + reEscape(sid) + '"', T.at('species', sid)); };
     var listed = function (sid) {
       var s = spanOf(sid), l = s ? T.span(LIST, s[0], s[1]) : null, re = /<celldesigner:catalyzed reaction="([^"]*)"\/>/g, m, out = [];
       if (l) { var body = T.t.slice(l[0], l[1]); while ((m = re.exec(body))) out.push(m[1]); }
@@ -523,7 +608,11 @@
       var body = LIST + list.map(function (x) { return '\n<celldesigner:catalyzed reaction="' + x + '"/>'; }).join('') + '\n</celldesigner:listOfCatalyzedReactions>';
       if (l && !list.length) T.put(l[0], l[1] + (T.t.slice(l[1], l[1] + 1) === '\n' ? 1 : 0), '');
       else if (l) T.put(l[0], l[1], body);
-      else { var at = T.t.indexOf('</celldesigner:extension>', s[0]); if (at >= 0 && at < s[1]) T.put(at, at, body + '\n'); }
+      else {
+        var at = T.t.indexOf('</celldesigner:extension>', s[0]);
+        if (at < 0 || at >= s[1]) at = T.t.indexOf('</annotation>', s[0]);   // CellDesigner 4.0's layout: its elements straight in the annotation
+        if (at >= 0 && at < s[1]) T.put(at, at, body + '\n');
+      }
     });
     return T.done();
   }
@@ -531,7 +620,7 @@
   function gatesOf(boxes, old, nw) { boxes.forEach(function (b, i) { if (!old.has(i) && GATE_ID.test(i)) nw.set(i, b); }); }   // the gates' nodes, for reaction()
   function apply(t, gtext, opt) { return place(t, gtext, opt)[0]; }
   // one reaction's lines written into T (s: its span), as place does for each (also the editor's live drawing, live():
-  // JavaScript only, it changes no text; cd_edit.py keeps this inside place)
+  // it changes no text; the Python twin kept this inside place)
   // a gate's place now: the centre of its node, if the editor moved it (nw), else where it was
   function gateAt(nw, id, G) { var b = nw.get(id); if (!b) return G; var c = [b[0] + b[2] / 2, b[1] + b[3] / 2]; return near(c, G, 1e-6) ? G : c; }
   // a gate's editPoints: the bends of its line to the target (frame from G to the target), then its place
@@ -549,8 +638,8 @@
     var ls = T.span('<celldesigner:listOfGateMember>', s[0], s[1]), top = nth(T, '<celldesigner:GateMember ', ls, o.top);
     T.attrs(top[0], [['editPoints', ep]]);
     scheme(T, top, nb.length, o.bends.length);
-    var re = T.span('<celldesigner:editPoints>', s[0], ls[0]);   // the reaction's own copy of the gate's points
-    if (re) T.put(re[0], re[1], '<celldesigner:editPoints>' + ep + '</celldesigner:editPoints>');
+    var re = T.span(EP, s[0], ls[0]);   // the reaction's own copy of the gate's points
+    if (re) epPut(T, re, ep);
     o.ins.forEach(function (q) {
       var M = d.end(find(q.el, 'cd:linkTarget'), q.alias)[0], k = rid + '|i' + q.n, nb2 = bends.has(k) ? bends.get(k) : q.bends;
       var tx = points(get(q.el, 'editPoints'), q.bends, nb2, near(M, q.M, 1e-6) && near(G, o.G, 1e-6), function (p) { return toFrame(M, G, p); });
@@ -565,18 +654,19 @@
     if (o.gate) { gateBack(d, T, s, o, bends, nw); return; }
     var r = lines(d, rx), A = r.A, B = r.B;
     var ba = bends.get(rid + '|a') || [], bb = bends.get(rid + '|b') || [], main = ba.concat(bb), k = ba.length;
+    if (o.holds && o.glyph) { var hp = holdPts(d, r, o, ba, bb); main = hp[0]; k = hp[1]; }
     var frameSame = near(A, o.A, 1e-6) && near(B, o.B, 1e-6);
     var seg = T.t.slice(s[0], s[1]), subs = [], re = /<celldesigner:(listOfReactantLinks|listOfProductLinks|listOfModification)>/g, m;
     while ((m = re.exec(seg))) subs.push(T.span('<celldesigner:' + m[1] + '>', s[0] + m.index, s[1]));
     var inSub = function (at) { return subs.some(function (q) { return q[0] <= at && at < q[1]; }); };
     var cs = null, re2 = /<celldesigner:connectScheme/g;
     while ((m = re2.exec(seg))) { var at = s[0] + m.index; if (!inSub(at)) { cs = T.span('<celldesigner:connectScheme', at, s[1]); break; } }
-    var ep = T.span('<celldesigner:editPoints>', cs ? cs[1] : s[0], s[1]);
+    var ep = T.span(EP, cs ? cs[1] : s[0], s[1]);
     if (ep && inSub(ep[0])) ep = null;
-    var oldTok = ep ? T.t.slice(ep[0], ep[1]).replace(/<\/?celldesigner:editPoints>/g, '') : '';
+    var oldTok = ep ? epText(T, ep) : '';
     var txt = points(oldTok, o.bends, main, frameSame, function (p) { return toFrame(A, B, p); });
     if (ep) {
-      if (main.length) T.put(ep[0], ep[1], '<celldesigner:editPoints>' + txt + '</celldesigner:editPoints>');
+      if (main.length) epPut(T, ep, txt);
       else T.put(ep[0], ep[1] + (T.t.slice(ep[1], ep[1] + 1) === '\n' ? 1 : 0), '');
     } else if (main.length && cs) {
       var nl = T.t.slice(cs[1], cs[1] + 1) === '\n' ? '\n' : '';
@@ -626,28 +716,70 @@
       var tag = l.into ? 'reactantLink' : 'productLink', ls = null;
       for (var si = 0; si < subs.length && !ls; si++) if (T.span('<celldesigner:' + tag + ' ', subs[si][0], subs[si][1])) ls = nth(T, '<celldesigner:' + tag + ' ', subs[si], l.n);
       if (!ls) return;
-      var child = T.span('<celldesigner:editPoints>', ls[0], ls[1]);
-      if (child && tx) T.put(child[0], child[1], '<celldesigner:editPoints>' + tx + '</celldesigner:editPoints>');
+      var child = T.span(EP, ls[0], ls[1]);
+      if (child && tx) epPut(T, child, tx);
       else if (child) T.put(child[0], child[1] + (T.t.slice(child[1], child[1] + 1) === '\n' ? 1 : 0), '');   // its last bend point gone: the element goes, as the main line's
       else T.attrs(ls[0], [['editPoints', tx || null]]);
       var c3 = T.span('<celldesigner:connectScheme', ls[0], ls[1]);
       if (c3) directions(T, c3, nb.length + 1);
     });
   }
+  // the main line's edit points of a reaction read with its hold (graphml's holds): ba and bb the points before and after
+  // the run (the GraphML's |a and |b), its square at o.at (its node's centre, null when not given) in a frame shifted by
+  // o.sh from the file read (o). [the edit points, the square's segment]. Unchanged run and square, or both moved by the
+  // same step (the reaction moved whole: its nodes and points selected together): the hold as the file has it, moved by
+  // that step. Else the square at its new place (moved), at its place on the old run (the run cut by a new bend point
+  // or an end moved in along it), else at its fraction of the run, 15 from the run's ends; written with the fewest points:
+  // none within HOLD_MID of the middle, two either side (HOLD_FAR, 3 from the run's ends) when an added reactant or product
+  // joins the square's segment (at 3/8 and 5/8 of it), else one
+  var HOLD_MID = 3.0, HOLD_END = 15.0, HOLD_FAR = 80.0;
+  function holdPts(d, r, o, ba, bb) {
+    var sh = o.sh || [0, 0], un = function (p) { return [p[0] - sh[0], p[1] - sh[1]]; };
+    var o0 = o.line[o.run[0]], o1 = o.line[o.run[1]], moved = !!o.at && !near(un(o.at), o.sq, 1e-3);
+    var n = o.run[1] - o.run[0], hold = o.bends.slice(o.run[0], o.run[1] - 1), k0 = cut(d, r, ba.concat(hold, bb));
+    var endIn = o.run[0] > 0 ? [k0[ba.length], o0] : o.run[1] < o.line.length - 1 ? [k0[ba.length + n], o1] : [r.A, o.A];   // a run end the GraphML gives (an edit point before or after the hold), else the reactant's anchor
+    var dl = moved ? [un(o.at)[0] - o.sq[0], un(o.at)[1] - o.sq[1]] : [un(endIn[0])[0] - endIn[1][0], un(endIn[0])[1] - endIn[1][1]];   // the step the reaction moved by, if whole
+    var by = function (p) { return [p[0] + dl[0], p[1] + dl[1]]; }, tol = Math.abs(dl[0]) + Math.abs(dl[1]) > 1e-9 ? 1e-3 : 1e-6;
+    var kept = ba.concat(hold.map(by), bb), kl = cut(d, r, kept);
+    if (near(un(kl[ba.length]), by(o0), tol) && near(un(kl[ba.length + n]), by(o1), tol)) return [kept, ba.length + o.k - o.run[0]];   // the hold as it was, or moved whole with its run
+    var line = cut(d, r, ba.concat(bb)), R0 = line[ba.length], R1 = line[ba.length + 1];
+    var D = [R1[0] - R0[0], R1[1] - R0[1]], L = Math.hypot(D[0], D[1]);
+    if (L < 1e-6) return [ba.concat(bb), ba.length];
+    var on = function (A, B, p) {   // [fraction along A to B, distance off it]
+      var E = [B[0] - A[0], B[1] - A[1]], M = Math.hypot(E[0], E[1]) || 1;
+      return [((p[0] - A[0]) * E[0] + (p[1] - A[1]) * E[1]) / (M * M), Math.abs((p[0] - A[0]) * E[1] - (p[1] - A[1]) * E[0]) / M];
+    };
+    var f;
+    if (moved) f = on(R0, R1, o.at)[0];
+    else {
+      var inOld = function (p) { var q = on(o0, o1, un(p)); return q[1] <= HOLD_TOL && q[0] >= -1e-6 && q[0] <= 1 + 1e-6; }, sq = [o.sq[0] + sh[0], o.sq[1] + sh[1]];
+      f = inOld(R0) && inOld(R1) && on(R0, R1, sq)[1] <= HOLD_TOL ? on(R0, R1, sq)[0] : on(o0, o1, o.sq)[0];
+    }
+    var m = Math.min(HOLD_END / L, 0.5);
+    f = Math.max(m, Math.min(1 - m, f));
+    if (Math.abs(f - 0.5) * L < HOLD_MID) return [ba.concat(bb), ba.length];
+    var at = function (t) { return [R0[0] + t * D[0], R0[1] + t * D[1]]; };
+    if (o.links.length) {
+      var dd = Math.min(HOLD_FAR, Math.min(f, 1 - f) * L - 3);
+      if (dd >= 3) return [ba.concat([at(f - dd / L), at(f + dd / L)], bb), ba.length + 1];
+    }
+    return f < 0.5 ? [ba.concat([at(2 * f)], bb), ba.length] : [ba.concat([at(2 * f - 1)], bb), ba.length + 1];
+  }
   function place(t, gtext, opt) {
-    var d = drawing(t, opt), rd = read(gtext, opt), rxsAll = findall(d.model, 's:listOfReactions/s:reaction'), olds = {};
-    rxsAll.forEach(function (rx) { olds[get(rx, 'id')] = lines(d, rx); });
+    var own = { DOMParser: DP(opt) }, d = drawing(t, own), rd = read(gtext, opt), rxsAll = findall(d.model, 's:listOfReactions/s:reaction'), olds = {};   // own: a document of its own, written into
+    rxsAll.forEach(function (rx) { olds[rxid(rx)] = lines(d, rx); });
     var t2 = rewire(d, t, rd[4], olds);
     if (t2 !== t) {   // a line's end moved to another node: the participant first, then read again
-      t = t2; d = drawing(t, opt); rxsAll = findall(d.model, 's:listOfReactions/s:reaction'); olds = {};
-      rxsAll.forEach(function (rx) { olds[get(rx, 'id')] = lines(d, rx); });
+      t = t2; d = drawing(t, own); rxsAll = findall(d.model, 's:listOfReactions/s:reaction'); olds = {};
+      rxsAll.forEach(function (rx) { olds[rxid(rx)] = lines(d, rx); });
     }
     var comps = compartments(d), up = tree(d, comps), boxes = rd[0], bends = rd[2], paths = rd[3];
     var xs = [], ys = [];
     boxes.forEach(function (b) { xs.push(b[0]); ys.push(b[1]); });
     bends.forEach(function (ps) { ps.forEach(function (p) { xs.push(p[0]); ys.push(p[1]); }); });
-    // opt.fit (JavaScript only): the canvas fitted round the map, what is drawn moved by whole grid blocks so its top
-    // left lies MARGIN to MARGIN + the block from the corner, the canvas MARGIN past its right and bottom (free texts counted too);
+    // opt.fit (JavaScript only): the canvas fitted round the map, MARGIN past its right and bottom (free texts counted
+    // too); what is drawn is moved only out of negative places, by whole grid blocks to MARGIN to MARGIN + the block from
+    // the corner, as without fit, so every version of a file keeps its places and pictures of two versions line up;
     // opt.block (JavaScript only): the block (16 by default, the editor's on its Grid size), so a map on the grid stays on it
     var fit = !!(opt && opt.fit), lyB = [];
     if (fit) {
@@ -660,7 +792,7 @@
       }
       lyB.forEach(function (b) { xs.push(b[0]); ys.push(b[1]); });
     }
-    var B = opt && opt.block > 0 ? +opt.block : 16.0, block = function (m) { return fit ? Math.ceil((MARGIN - m) / B) * B || 0.0 : m < 0 ? Math.ceil((MARGIN - m) / B) * B : 0.0; };
+    var B = opt && opt.block > 0 ? +opt.block : 16.0, block = function (m) { return m < 0 ? Math.ceil((MARGIN - m) / B) * B : 0.0; };
     var mn = function (a) { return a.reduce(function (p, v) { return v < p ? v : p; }, Infinity); };
     var sh = [xs.length ? block(mn(xs)) : 0.0, ys.length ? block(mn(ys)) : 0.0], shifted = sh[0] !== 0 || sh[1] !== 0;
     if (shifted) {
@@ -672,13 +804,13 @@
     comps.forEach(function (v, c) { old.set(c, v[0]); });
     var T = new Text(t), nw = new Map(), ups = rd[1];
     var regrouped = function (i) { if (!ups.has(i)) return false; var q = ups.get(i); return q !== (up.has(i) ? up.get(i) : null) && (q === null || comps.has(q)) && !comps.has(i) && get(d.alias.get(i)[2], 'complexSpeciesAlias') === null; };   // its compartment set in the editor (written below)
-    old.forEach(function (b, i) { nw.set(i, boxes.has(i) ? boxes.get(i) : b); });
+    old.forEach(function (b, i) { nw.set(i, !boxes.has(i) ? b : !comps.has(i) && d.alias.get(i)[0] === 'ION' ? ionBack(b, boxes.get(i)) : boxes.get(i)); });
     gatesOf(boxes, old, nw);
     old.forEach(function (b, i) {
       var n = nw.get(i);
       if ([0, 1, 2, 3].every(function (j) { return Math.abs(n[j] - b[j]) < 1e-3; })) return;
-      var kind = comps.has(i) ? 'compartmentAlias' : d.alias.get(i)[0] === 'COMPLEX' ? 'complexSpeciesAlias' : 'speciesAlias';
-      var s = T.span('<celldesigner:' + kind + ' id="' + reEscape(i) + '"');
+      var kind = comps.has(i) ? 'compartmentAlias' : spKind(T, d, i);
+      var s = T.span(aliasOpen(kind, i), T.at(kind, i));
       if (!s) throw new Error("TypeError: 'NoneType' object is not subscriptable");
       var bt = T.span('<celldesigner:bounds ', s[0], s[1]);
       T.attrs(bt[0], ['x', 'y', 'w', 'h'].map(function (k, j) { return [k, j]; }).filter(function (q) { return Math.abs(n[q[1]] - b[q[1]]) >= 1e-3; }).map(function (q) { return [q[0], num(n[q[1]])]; }));
@@ -730,14 +862,14 @@
       }
       var A = d.alias.get(i)[2], sid = get(A, 'species');
       if (get(A, 'complexSpeciesAlias') !== null) return;
-      var s = T.span('<celldesigner:' + (d.alias.get(i)[0] === 'COMPLEX' ? 'complexSpeciesAlias' : 'speciesAlias') + ' id="' + reEscape(i) + '"');
+      var ak = spKind(T, d, i), s = T.span(aliasOpen(ak, i), T.at(ak, i));
       T.attrs(s[0], [['compartmentAlias', p]]);
       var ip2 = T.span('<celldesigner:innerPosition ', s[0], s[1]);   // its offset from the new compartment's corner, as CellDesigner writes it when it reassigns
       if (ip2 && p !== null) T.attrs(ip2[0], [['x', num(nw.get(i)[0] - nw.get(p)[0])], ['y', num(nw.get(i)[1] - nw.get(p)[1])]]);
       if (d.alias.get(i)[0] === 'COMPLEX') carriers(T.t, i).forEach(function (q) {   // its members that carry a compartmentAlias (CellDesigner writes their complex's): the new one
-        if (q[1] !== p) T.attrs(T.span('<celldesigner:' + q[2] + ' id="' + reEscape(q[0]) + '"')[0], [['compartmentAlias', p]]);
+        if (q[1] !== p) T.attrs(T.span(aliasOpen(q[2], q[0]), T.at(q[2], q[0]))[0], [['compartmentAlias', p]]);
       });
-      var sp = spDone.has(sid) ? null : T.span('<species [^>]*\\bid="' + reEscape(sid) + '"');
+      var sp = spDone.has(sid) ? null : T.span('<species [^>]*\\bid="' + reEscape(sid) + '"', T.at('species', sid));
       spDone.add(sid);
       if (sp) T.attrs(sp[0], [['compartment', cid(p)]]);
     });
@@ -752,7 +884,7 @@
       if ((p1 !== null && !comps.has(p1)) || (p1 === null && p0 === null) || posDone.has(sid)) return;
       var now = p1 === null ? 'inside' : state(nw.get(i), nw.get(p1)), then = p0 !== null && comps.has(p0) ? state(old.get(i), old.get(p0)) : null;   // out of every compartment: inside the default one
       if (now === null || (now === then && p0 === p1)) return;
-      var sp = T.span('<species [^>]*\\bid="' + reEscape(sid) + '"'), pc = sp ? T.search('<celldesigner:positionToCompartment>([^<]*)</celldesigner:positionToCompartment>', sp[0], sp[1]) : null;
+      var sp = T.span('<species [^>]*\\bid="' + reEscape(sid) + '"', T.at('species', sid)), pc = sp ? T.search('<celldesigner:positionToCompartment>([^<]*)</celldesigner:positionToCompartment>', sp[0], sp[1]) : null;
       posDone.add(sid);
       if (pc && pc[1] !== now) T.put(pc.index + '<celldesigner:positionToCompartment>'.length, pc.index + '<celldesigner:positionToCompartment>'.length + pc[1].length, now);
     });
@@ -764,14 +896,23 @@
       lyB.forEach(function (b) { far[0] = Math.max(far[0], b[2] + sh[0]); far[1] = Math.max(far[1], b[3] + sh[1]); });
       var fW = String(Math.ceil(far[0] + MARGIN)), fH = String(Math.ceil(far[1] + MARGIN));
       if (F(fW) !== d.W || F(fH) !== d.H) T.attrs(md[0], [['sizeX', fW], ['sizeY', fH]]);
-    } else if (md && (far[0] > d.W || far[1] > d.H))
-      T.attrs(md[0], [['sizeX', far[0], d.W], ['sizeY', far[1], d.H]].filter(function (q) { return q[1] > q[2]; }).map(function (q) { return [q[0], String(Math.ceil(q[1] + 40))]; }));
-    d.alias.forEach(function (a, i) { d.alias.set(i, [a[0], nw.get(i), a[2], a[3], a[4]]); });
+    } else if (md) {   // the canvas grown only for what this change moved past it: an element the file already had past its own canvas leaves it as it is
+      var farM = [-Infinity, -Infinity];
+      nw.forEach(function (n, i) {
+        var o = old.get(i);
+        if (o && o[0] === n[0] && o[1] === n[1] && o[2] === n[2] && o[3] === n[3]) return;
+        farM[0] = Math.max(farM[0], n[0] + n[2]); farM[1] = Math.max(farM[1], n[1] + n[3]);
+      });
+      if (farM[0] > d.W || farM[1] > d.H)
+        T.attrs(md[0], [['sizeX', farM[0], d.W], ['sizeY', farM[1], d.H]].filter(function (q) { return q[1] > q[2]; }).map(function (q) { return [q[0], String(Math.ceil(q[1] + 40))]; }));
+    }
+    d.alias.forEach(function (a, i) { d.alias.set(i, boxed(a, nw.get(i))); });
     rxsAll.forEach(function (rx) {
-      var o = olds[get(rx, 'id')];
+      var o = olds[rxid(rx)];
       if (!o) return;
       o.old = old;
-      reaction(d, T, T.span('<reaction [^>]*\\bid="' + reEscape(o.id) + '"'), rx, o, bends, paths, nw);
+      if (opt && opt.holds) { var gb = rd[5].has(o.id + '|proc') && boxes.get(o.id + '|proc'); o.holds = true; o.sh = sh; o.at = gb ? [gb[0] + gb[2] / 2, gb[1] + gb[3] / 2] : null; }
+      reaction(d, T, T.span(rxOpen(o.id), T.at('reaction', o.id)), rx, o, bends, paths, nw);
     });
     if (shifted) {
       var ly = T.span('<celldesigner:listOfLayers>'), seg3 = ly ? T.t.slice(ly[0], ly[1]) : '', re3 = /<celldesigner:bounds /g, m4;
@@ -781,8 +922,16 @@
         // a free text's corner, a free line's two ends
         T.attrs(ly[0] + m4.index, ['x', 'y', 'sx', 'sy', 'ex', 'ey'].filter(function (k) { return has(v2, k); }).map(function (k) { return [k, num(F(v2[k]) + sh[/y$/.test(k) ? 1 : 0])]; }));
       }
+      // a free text's own x and y (CellDesigner writes its corner there too, as cd_make.background does): shifted with its
+      // bounds, so the two never disagree (MINERVA and CellDesigner read the bounds, other readers may take these)
+      var re6 = /<celldesigner:layerSpeciesAlias\s[^>]*>/g, m7;
+      while ((m7 = re6.exec(seg3))) {
+        var v3 = {}, re7 = /\s([xy])="([^"]*)"/g, m8;
+        while ((m8 = re7.exec(m7[0]))) v3[m8[1]] = m8[2];
+        T.attrs(ly[0] + m7.index, ['x', 'y'].filter(function (k) { return has(v3, k); }).map(function (k) { return [k, num(F(v3[k]) + sh[k === 'y' ? 1 : 0])]; }));
+      }
       // the gates reaction() did not write (their reactions not read by lines())
-      var own = rxsAll.filter(function (rx) { var o = olds[get(rx, 'id')]; return o && (o.gate || o.gates.length); }).map(function (rx) { return T.span('<reaction [^>]*\\bid="' + reEscape(get(rx, 'id')) + '"'); });
+      var own = rxsAll.filter(function (rx) { var o = olds[rxid(rx)]; return o && (o.gate || o.gates.length); }).map(function (rx) { return T.span(rxOpen(rxid(rx)), T.at('reaction', rxid(rx))); });
       var re5 = /<celldesigner:(?:GateMember|modification) [^>]*type="BOOLEAN_LOGIC_GATE[^>]*>/g, m6;
       while ((m6 = re5.exec(T.t))) {
         if (own.some(function (q) { return q[0] <= m6.index && m6.index < q[1]; })) continue;
@@ -797,7 +946,7 @@
     return [T.done(), sh];
   }
   // the aliases inside complex alias cx, nested ones too, that carry a compartmentAlias: [[id, that alias, its tag's name], ...]
-  // (place() and cd_make.js's compartment() set it to their complex's; cd_edit.py's members() its twin)
+  // (place() and cd_make.js's compartment() set it to their complex's; members in cd_edit-rules.md() its twin)
   function carriers(t, cx) {
     var tags = [], re = /<celldesigner:(complexSpeciesAlias|speciesAlias)(?=\s)[^>]*>/g, m, out = [], at = function (tag, k) { var r = new RegExp('\\s' + k + '="([^"]*)"').exec(tag); return r ? r[1] : null; };
     while ((m = re.exec(t))) tags.push([m[0], m[1]]);
@@ -833,13 +982,14 @@
     return why;
   }
   function draw(t, gtext, opt) {
-    var p = place(t, gtext, opt), c = p[0], sh = p[1];
-    var svg = cdr.render(c, { classes: true, groups: true, DOMParser: DP(opt) });
+    var p = place(t, gtext, opt), c = p[0], sh = p[1], doc = parsed(c, opt);   // the new text parsed once, for the drawing and the GraphML
+    var svg = cdr.render(doc, { classes: true, groups: true, DOMParser: DP(opt), glyph: opt && opt.glyph });   // glyph: MINERVA's pictures (cdrender)
     if (sh[0] !== 0 || sh[1] !== 0) {
       svg = svg.replace('<g transform="translate(0,0)">', '<g transform="translate(' + repr(sh[0]) + ',' + repr(sh[1]) + ')"><g transform="translate(' + repr(-sh[0]) + ',' + repr(-sh[1]) + ')">');
       svg = svg.slice(0, svg.lastIndexOf('</svg>')) + '</g>\n</svg>\n';
     }
-    return [svg, c, graphml(c, sh, opt)];
+    if (opt && opt.parsed) opt.parsed(c, doc);
+    return [svg, c, graphml(c, sh, { DOMParser: DP(opt), doc: doc, holds: opt && opt.holds })];
   }
 
   // the editor's live drawing of a move (during a drag the reactions follow the nodes, not only after the
@@ -850,19 +1000,19 @@
   // reaction's groups as in the editor's drawing (the same text as draw()'s for that reaction, tests/cd-live.js), null
   // for one not drawn. JavaScript only (the editor), it writes no file.
   function live(t, gtext, opt) {
-    var d = new cdr.Drawing(t, { classes: true, groups: true, DOMParser: DP(opt) }), comps = compartments(d), rd = read(gtext, opt);
+    var d = new cdr.Drawing(opt && opt.doc ? opt.doc : t, { classes: true, groups: true, DOMParser: DP(opt), glyph: opt && opt.glyph }), comps = compartments(d), rd = read(gtext, opt);
     var old = new Map(), alias0 = new Map(), olds = {}, slices = {}, T0 = new Text(t), last = [], errors = [];
     d.alias.forEach(function (a, i) { old.set(i, a[1]); alias0.set(i, a); });
     comps.forEach(function (v, c) { old.set(c, v[0]); });
-    findall(d.model, 's:listOfReactions/s:reaction').forEach(function (rx) { olds[get(rx, 'id')] = lines(d, rx); });
+    findall(d.model, 's:listOfReactions/s:reaction').forEach(function (rx) { olds[rxid(rx)] = lines(d, rx); });
     var open = /<sbml\b[^>]*>/.exec(t)[0];
     var first = function (x) {   // a reaction's text as an element, read in the map's namespaces
-      var doc = new (DP(opt))().parseFromString(open + x + '</sbml>', 'application/xml');
+      var doc = parsed(open + x + '</sbml>', opt);
       for (var c = doc.documentElement.firstChild; c; c = c.nextSibling) if (c.nodeType === 1) return c;
       return null;
     };
     var slice = function (rid) {
-      if (!has(slices, rid)) { var sp = T0.span('<reaction [^>]*\\bid="' + reEscape(rid) + '"'); slices[rid] = sp ? t.slice(sp[0], sp[1]) : null; }
+      if (!has(slices, rid)) { var sp = T0.span(rxOpen(rid), T0.at('reaction', rid)); slices[rid] = sp ? t.slice(sp[0], sp[1]) : null; }
       return slices[rid];
     };
     return {
@@ -880,31 +1030,49 @@
         });
         gatesOf(boxes, old, nw);
         var ids = Array.from(new Set(Array.from(boxes.keys()).concat(last))).filter(function (i) { return alias0.has(i); });
-        var put = function (m) { ids.forEach(function (i) { var a0 = alias0.get(i); d.alias.set(i, [a0[0], m.get(i), a0[2], a0[3], a0[4]]); }); };
+        var put = function (m) { ids.forEach(function (i) { d.alias.set(i, boxed(alias0.get(i), m.get(i))); }); };
         last = Array.from(boxes.keys());
         bends.forEach(function (v, k) { B.set(k, v); });
         paths.forEach(function (v, k) { P.set(k, v); });
+        // the aliases put at each stage once for all reactions, in three passes (old: the reaction read; nw: its lines
+        // written; fl: drawn), never three times per reaction: a select-all moves every alias (17,172 on Recon2) and
+        // every reaction (5,535), which put per reaction froze the page. Nothing but put changes d.alias, so the passes
+        // read what the reaction-by-reaction loop read
+        var fail = function (rid, e) { out[rid] = null; errors.push(rid + ': ' + (e && e.message || e)); };
+        var mineOf = new Map();
+        if (ends) ends.forEach(function (v, k) {
+          for (var p = k.indexOf('|'); p > 0; p = k.indexOf('|', p + 1)) { var r = k.slice(0, p); if (!mineOf.has(r)) mineOf.set(r, new Map()); mineOf.get(r).set(k, v); }
+        });
+        var work = [];
+        put(old);
         rids.forEach(function (rid) {
           var sl = slice(rid);
           if (!olds[rid] || !sl) { out[rid] = null; return; }
           try {
-            var mine = new Map();
-            if (ends) ends.forEach(function (v, k) { if (k.indexOf(rid + '|') === 0) mine.set(k, v); });
-            if (mine.size) { var o1 = {}; o1[rid] = olds[rid]; sl = rewire(d, sl, mine, o1); }
+            var mine = mineOf.get(rid);
+            if (mine && mine.size) { var o1 = {}; o1[rid] = olds[rid]; sl = rewire(d, sl, mine, o1); }
             // the reaction read afresh each frame (ports() writes a moved line end into the elements it reads), as at rest
-            put(old);
-            var rx0 = first(sl), o = lines(d, rx0), T = new Text(sl);
+            var rx0 = first(sl), o = lines(d, rx0), gb = opt && opt.holds ? boxes.get(rid + '|proc') : null;
             o.old = old;
-            put(nw);
-            reaction(d, T, [0, sl.length], rx0, o, B, P, nw);
-            var rx = first(T.done());
-            put(fl);
+            if (opt && opt.holds) { o.holds = true; o.at = gb ? [gb[0] + gb[2] / 2, gb[1] + gb[3] / 2] : null; }
+            work.push([rid, sl, rx0, o]);
+          } catch (e) { fail(rid, e); }
+        });
+        put(nw);
+        work = work.filter(function (w) {
+          try { var T = new Text(w[1]); reaction(d, T, [0, w[1].length], w[2], w[3], B, P, nw); w.push(first(T.done())); return true; }
+          catch (e) { fail(w[0], e); return false; }
+        });
+        put(fl);
+        work.forEach(function (w) {
+          var rid = w[0], rx = w[4];
+          try {
             d.lines = []; d.halo = []; d.cur = rid;
             d.reaction(rx);
             var r = lines(d, rx), q = r && r.glyph ? r : null;
             out[rid] = { halo: d.halo.join('\n'), lines: d.lines.join('\n'), sq: q ? q.sq : null,
               ang: q ? Math.atan2(q.fl[1], q.fl[0]) : 0, len: q ? Math.hypot(q.Q[0] - q.P[0], q.Q[1] - q.P[1]) : 0 };
-          } catch (e) { out[rid] = null; errors.push(rid + ': ' + (e && e.message || e)); }
+          } catch (e) { fail(rid, e); }
         });
         return out;
       },
@@ -915,7 +1083,7 @@
         if (comps.has(id)) d.compartment(comps.get(id)[1], box);
         else if (alias0.has(id)) {
           var a = d.alias.get(id);
-          d.alias.set(id, [a[0], box, a[2], a[3], a[4]]);
+          d.alias.set(id, boxed(a, box));
           try { d.node(id); } finally { d.alias.set(id, a); }
         } else return null;
         return d.out.join('\n');

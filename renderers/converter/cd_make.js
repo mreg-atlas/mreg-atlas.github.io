@@ -21,7 +21,7 @@
 //   structural(t, alias, text|null, replace), info(t, alias, text|[prefix, label]|null, replace), homodimer(t, alias, n) -> text; infoUnit(text) -> [prefix, label] | { bad }; INFO
 //   residueName(t, alias, n, name), residueMove(t, alias, n, angle), structuralMove(t, alias, angle) -> text; features(t, alias) -> { protein, residues, structural, info: { text, prefix, label }, homodimer }
 //   joinable(t, alias, cx) -> '' or why not; join(t, alias, cx), leave(t, alias, ca|null) -> text   (complex membership)
-//   about(t, rid) -> { type, mods, modAliases, gate, inputs, gates, rl, pl }; aliasInfo(t, alias) -> { kind, cls, id, name, complex, box }   (for the editor's menus)
+//   about(t, rid) -> { type, mods, modAliases, gate, inputs, gates, rl, pl }; aliasInfo(t, alias) -> { kind, cls, id, name, complex, box, homodimer, port }   (for the editor's menus)
 //   (in Node the XML parser is @xmldom/xmldom, in the browser its own; cdrender.js and cd_edit.js load first)
 (function (root) {
   'use strict';
@@ -32,8 +32,9 @@
   var CD = 'celldesigner:';
   // CellDesigner 4.4's new species: box width, height and fill (its saves and maps made in it); the palette. A simple
   // molecule 40 by 40, a circle as the palette's sign and SBGN's simple chemical (CellDesigner's own is 70 by 25); a gene,
-  // an RNA and a phenotype 80 by 40, a protein's size (CellDesigner's own is 80 by 30)
-  var LOOK = { PROTEIN: [80, 40, 'ffccffcc'], GENE: [80, 40, 'ffffff66'], RNA: [80, 40, 'ff66ff66'], SIMPLE_MOLECULE: [40, 40, 'ffccff66'],
+  // an RNA, an antisense RNA and a phenotype 80 by 40, a protein's size (CellDesigner's own is 80 by 30); an antisense RNA in
+  // CellDesigner's own pink, as every one of the ACSN maps has it
+  var LOOK = { PROTEIN: [80, 40, 'ffccffcc'], GENE: [80, 40, 'ffffff66'], RNA: [80, 40, 'ff66ff66'], ANTISENSE_RNA: [80, 40, 'ffff6666'], SIMPLE_MOLECULE: [40, 40, 'ffccff66'],
     UNKNOWN: [70, 25, 'ffcccccc'], PHENOTYPE: [80, 40, 'ffcc99ff'], DEGRADED: [30, 30, 'ffffcccc'], COMPLEX: [100, 120, 'fff7f7f7'] };
   // a new compartment: its size, CellDesigner's yellow, its two lines (outer, inner) and the band between them
   var COMP = { size: [160, 160], colour: 'ffcccc00', thickness: 12, outer: 2, inner: 1 };
@@ -48,10 +49,9 @@
   // the reactions that may be reversible: every one with a process (cdrender's list of the non-reduced types), never
   // reduced notation, a modulation or a gate's
   var TWO_WAY = FULL.concat(['HETERODIMER_ASSOCIATION', 'DISSOCIATION', 'TRUNCATION']);
-  // reduced notation as SBGN's influences: POSITIVE_INFLUENCE (CellDesigner's open arrowhead, not an SBGN sign) is neither
-  // offered nor kept; sbgn() makes it REDUCED_PHYSICAL_STIMULATION (the open triangle) when a file is opened for editing,
-  // and its dashed UNKNOWN_POSITIVE_INFLUENCE UNKNOWN_REDUCED_PHYSICAL_STIMULATION
-  var REDUCED = ['NEGATIVE_INFLUENCE', 'REDUCED_PHYSICAL_STIMULATION', 'REDUCED_MODULATION', 'REDUCED_TRIGGER'];
+  // reduced notation as SBGN's influences: POSITIVE_INFLUENCE (CellDesigner's open arrowhead, not an SBGN sign) is drawn as
+  // the open triangle and kept as the file has it; a new stimulation is written in the file's own way (stimStyle)
+  var REDUCED = ['NEGATIVE_INFLUENCE', 'REDUCED_PHYSICAL_STIMULATION', 'REDUCED_MODULATION', 'REDUCED_TRIGGER', 'POSITIVE_INFLUENCE'];
   var MODS = ['CATALYSIS', 'INHIBITION', 'PHYSICAL_STIMULATION', 'MODULATION', 'TRIGGER'];
   // inputs a gate needs: AND and OR two, NOT one, the unknown gate one (it has no rule of its own); a gate
   // left with fewer, by a removal, goes as a whole
@@ -61,11 +61,17 @@
     'prenylated', 'sulfated', 'protonated', "don't care", 'unknown', 'empty'];
   var ALIASES = { speciesAlias: 'listOfSpeciesAliases', complexSpeciesAlias: 'listOfComplexSpeciesAliases', compartmentAlias: 'listOfCompartmentAliases' };
   // lists CellDesigner always writes, empty or not
-  var KEEP = /^celldesigner:listOf(CompartmentAliases|ComplexSpeciesAliases|SpeciesAliases|Proteins|Genes|RNAs|AntisenseRNAs)$/;
+  var KEEP = /^celldesigner:listOf(CompartmentAliases|ComplexSpeciesAliases|SpeciesAliases|Proteins|Genes|RNAs|AntisenseRNAs|Layers)$/;
   var DOWN = '-1.5707963267948966', LINE = '<celldesigner:line width="1.0" color="ff000000"/>';
   // a name as the converter writes it (cd_name, cdrender's NAME), a line break as CellDesigner's _br_
   function unesc(s) { return s.replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&'); }   // an attribute's text as the XML parser reads it
-  function cdName(s) { s = String(s).replace(/\r?\n/g, '_br_'); cdr.NAME.forEach(function (n) { s = s.split(n[0]).join(n[1]); }); return s; }
+  function shownName(s) { return cdr.plainName(unesc(s || ''), true).replace(/_br_/g, ' '); }   // a name as Properties' Name row shows it (a line break a space)
+  function cdName(s) {
+    var back = function (k, a, b) { var m = Array.from(k.marks); return function (r) { return a + Array.from(r).map(function (c) { return k.chars[m.indexOf(c)]; }).join('') + b; }; };
+    s = String(s).replace(/\r?\n/g, '_br_').replace(new RegExp('[' + cdr.SUB.marks + ']+', 'g'), back(cdr.SUB, '_sub_', '_endsub_'))
+      .replace(new RegExp('[' + cdr.SUP.marks + ']+', 'g'), back(cdr.SUP, '_super_', '_endsuper_'));
+    cdr.NAME.forEach(function (n) { s = s.split(n[0]).join(n[1]); }); return s;
+  }
   function esc(s) { return py.escape(s).replace(/"/g, '&quot;'); }
   function fail(s) { throw new Error(s); }
   function refuse(s) { var e = new Error(s); e.refused = true; throw e; }   // a rule of the format, not a fault: the editor says nothing
@@ -112,8 +118,8 @@
     }
     return t;
   }
-  function next(t, p) {   // the id after the highest p<n> in the text
-    var re = new RegExp('[\\s"\'>,]' + p + '(\\d+)(?=[\\s"\'<,])', 'g'), m, n = 0;
+  function next(t, p) {   // the id after the highest p<n> in the text, a notes entry p<n>=... counted too (a residue removed elsewhere leaves its id in Residue sites)
+    var re = new RegExp('[\\s"\'>,]' + p + '(\\d+)(?=[\\s"\'<,=])', 'g'), m, n = 0;
     while ((m = re.exec(t))) n = Math.max(n, +m[1]);
     return p + (n + 1);
   }
@@ -123,8 +129,32 @@
   function inside(t, attr, v) { return ids(t, '<celldesigner:(?:speciesAlias|complexSpeciesAlias)(?=\\s)[^>]*\\s' + attr + '="' + q(v) + '"'); }   // aliases by attribute
 
   // ---- what the text holds ----
+  // where the first alias, species, reference, compartment or reaction with an id opens: one pass over the text once that text is
+  // read many times over (Properties on a large selection, the hidden elements' check), each tag kept for every id it
+  // carries, so the lookup finds the tag the search below would find. A text read a few times only (a chain of edits,
+  // each giving a new text) is searched as before, as one pass costs more than a few searches
+  var IXN = 4, IX = { t: null, n: 0, ix: null }, IXRE = /<(celldesigner:(?:speciesAlias|complexSpeciesAlias|compartmentAlias|species|protein|gene|RNA|AntisenseRNA)|species|compartment|reaction)(?=\s)[^>]*/g;
+  var IXKIND = { 'celldesigner:speciesAlias': 'alias', 'celldesigner:complexSpeciesAlias': 'alias', 'celldesigner:compartmentAlias': 'alias', 'celldesigner:species': 'cdspecies',
+    'celldesigner:protein': 'ref', 'celldesigner:gene': 'ref', 'celldesigner:RNA': 'ref', 'celldesigner:AntisenseRNA': 'ref', species: 'species', compartment: 'compartment', reaction: 'reaction' };
+  function firstAt(t, kind, id) {   // the place, -1 where none, undefined: search
+    if (IX.t !== t) IX = { t: t, n: 0, ix: null };
+    if (!IX.ix) {
+      if (++IX.n < IXN) return undefined;
+      var ix = { alias: new Map(), cdspecies: new Map(), ref: new Map(), species: new Map(), compartment: new Map(), reaction: new Map() }, m, a, ids = /\sid="([^"]*)"/g;
+      IXRE.lastIndex = 0;
+      while ((m = IXRE.exec(t))) {
+        var M = ix[IXKIND[m[1]]];
+        ids.lastIndex = 0;
+        while ((a = ids.exec(m[0]))) if (!M.has(a[1])) M.set(a[1], m.index);
+      }
+      IX.ix = ix;
+    }
+    var p = IX.ix[kind].get(id);
+    return p === undefined ? -1 : p;
+  }
+  function spanAt(t, kind, id, open) { var p = firstAt(t, kind, id); return p === undefined ? span(t, open) : p < 0 ? null : span(t, open, p); }
   function alias(t, id) {
-    var sp = span(t, '<celldesigner:(?:speciesAlias|complexSpeciesAlias|compartmentAlias)(?=\\s)[^>]*\\sid="' + q(id) + '"');
+    var sp = spanAt(t, 'alias', id, '<celldesigner:(?:speciesAlias|complexSpeciesAlias|compartmentAlias)(?=\\s)[^>]*\\sid="' + q(id) + '"');
     if (!sp) fail('No ' + id + ' on the map.');
     var tag = head(t, sp), b = /<celldesigner:bounds [^>]*>/.exec(t.slice(sp[0], sp[1]));
     var A = { id: id, sp: sp, kind: /^<celldesigner:(\w+)/.exec(tag)[1], species: at(tag, 'species'), complex: at(tag, 'complexSpeciesAlias'),
@@ -136,24 +166,29 @@
   // a line's end: never a complex's member, until a CellDesigner save shows how it holds one
   function end(t, id) { var A = entity(t, id); if (A.complex) refuse('A line joins the complex, not one of its members.'); return A; }
   function species(t, sid) {
-    var sp = span(t, '<species(?=\\s)[^>]*\\sid="' + q(sid) + '"') || span(t, '<celldesigner:species(?=\\s)[^>]*\\sid="' + q(sid) + '"');
+    var sp = spanAt(t, 'species', sid, '<species(?=\\s)[^>]*\\sid="' + q(sid) + '"') || spanAt(t, 'cdspecies', sid, '<celldesigner:species(?=\\s)[^>]*\\sid="' + q(sid) + '"');
     if (!sp) fail('No species ' + sid + ' on the map.');
     var seg = t.slice(sp[0], sp[1]), r = /<celldesigner:(?:protein|gene|rna|antisenserna)Reference>([^<]*)</.exec(seg), c = /<celldesigner:class>([^<]*)</.exec(seg);
     return { id: sid, sp: sp, inc: t[sp[0] + 1] === 'c', name: at(head(t, sp), 'name'), cls: c ? c[1] : null, ref: r ? r[1] : null };
   }
   function aliasesOf(t, sid) { return inside(t, 'species', sid); }
-  function reference(t, ref) { return span(t, '<celldesigner:(?:protein|gene|RNA|AntisenseRNA)(?=\\s)[^>]*\\sid="' + q(ref) + '"'); }
+  function reference(t, ref) { return spanAt(t, 'ref', ref, '<celldesigner:(?:protein|gene|RNA|AntisenseRNA)(?=\\s)[^>]*\\sid="' + q(ref) + '"'); }
   function users(t, ref) {   // the species naming a reference
     var re = new RegExp('Reference>' + q(ref) + '<', 'g'), m, out = [];
     while ((m = re.exec(t))) { var o = Math.max(t.lastIndexOf('<species ', m.index), t.lastIndexOf('<celldesigner:species ', m.index)); out.push(at(head(t, [o]), 'id')); }
     return out;
   }
   function centre(A) { return [A.box[0] + A.box[2] / 2, A.box[1] + A.box[3] / 2]; }
-  function rspan(t, rid) { var s = span(t, '<reaction(?=\\s)[^>]*\\sid="' + q(rid) + '"'); if (!s) fail('No reaction ' + rid + ' on the map.'); return s; }
-  function isReaction(t, id) { return !!span(t, '<reaction(?=\\s)[^>]*\\sid="' + q(id) + '"'); }
+  // a reaction by its id, else by the metaid of one with no id (SBML requires an id; read so as cd_edit's rxid reads it)
+  function rspan(t, rid) {
+    var s = spanAt(t, 'reaction', rid, '<reaction(?=\\s)[^>]*\\sid="' + q(rid) + '"') || span(t, '<reaction(?=\\s)(?![^>]*\\sid=")[^>]*\\smetaid="' + q(rid) + '"');
+    if (!s) fail('No reaction ' + rid + ' on the map.');
+    return s;
+  }
+  function isReaction(t, id) { return !!spanAt(t, 'reaction', id, '<reaction(?=\\s)[^>]*\\sid="' + q(id) + '"'); }
   function isGate(m) { return /^BOOLEAN_LOGIC_GATE_/.test(at(m.tag, 'type')); }
   function parts(t, rid) {   // a reaction's participants as its text has them, each { sp, tag }
-    var rs = rspan(t, rid), x = span(t, '<celldesigner:extension>', rs[0], rs[1]);
+    var rs = rspan(t, rid), x = span(t, '<celldesigner:extension[\\s>]', rs[0], rs[1]) || span(t, '<annotation[\\s>]', rs[0], rs[1]);   // CellDesigner 4.0's layout: the annotation itself
     return { id: rid, rs: rs, x: x, type: /<celldesigner:reactionType>([^<]*)</.exec(t.slice(rs[0], rs[1]))[1],
       br: all(t, '<celldesigner:baseReactant[\\s>/]', x), bp: all(t, '<celldesigner:baseProduct[\\s>/]', x),
       rl: all(t, '<celldesigner:reactantLink ', x), pl: all(t, '<celldesigner:productLink ', x),
@@ -214,6 +249,27 @@
     return v.length ? attrs(t, md[0], v) : t;
   }
   var EXT = '</celldesigner:extension>';   // the first one in a file ends the model's extension, where its lists are
+  // CellDesigner 4.0's layout (SBML Level 2 Version 1, as ACSN's archive keeps it): its elements straight in each
+  // annotation, no <celldesigner:extension> around them. The model's lists then end with the model's annotation; what is
+  // made here is written with the wrapper and the wrapper taken off again (bare), so the file keeps one layout
+  var olderMemo = [null, false];   // the last text asked about: a 4.0 file has no wrapper, so the test reads it all (37 ms on 60 MB)
+  function older(t) {
+    if (olderMemo[0] !== t) olderMemo = [t, !/<celldesigner:extension[\s>]/.test(t) && t.indexOf('<celldesigner:modelDisplay') >= 0];   // the wrapper as COPASI writes it too, with its namespace
+    return olderMemo[1];
+  }
+  function extEnd(t) {
+    var i = t.indexOf(EXT);
+    if (i >= 0 || !older(t)) return i;
+    var m = /<model[\s>]/.exec(t), a = m ? span(t, '<annotation[\\s>]', m.index) : null;
+    return a ? a[1] - '</annotation>'.length : -1;
+  }
+  function bare(r) {
+    var off = function (s) { return typeof s === 'string' ? s.replace(/<celldesigner:extension>(\r?\n)?/g, '').replace(/(\r?\n)?<\/celldesigner:extension>/g, '') : s; };   // a file's \r\n line ends too (put)
+    if (typeof r === 'string') return off(r);
+    if (Array.isArray(r)) return r.map(off);
+    if (r && typeof r === 'object' && typeof r.text === 'string') { var o = {}; Object.keys(r).forEach(function (k) { o[k] = k === 'text' ? off(r[k]) : r[k]; }); return o; }
+    return r;
+  }
 
   // ---- the map ----
   function empty(opt) {
@@ -242,7 +298,7 @@
     t = add(t, CD + 'listOfCompartmentAliases', '<celldesigner:compartmentAlias id="' + aid + '" compartment="' + cid + '">\n<celldesigner:class>' + (o.oval ? 'OVAL' : 'SQUARE') + '</celldesigner:class>\n' +
       '<celldesigner:bounds x="' + num(b[0]) + '" y="' + num(b[1]) + '" w="' + num(b[2]) + '" h="' + num(b[3]) + '"/>\n<celldesigner:namePoint x="' + num(nx) +
       '" y="' + num(npt[1]) + '"/>\n<celldesigner:doubleLine thickness="' + num(COMP.thickness) + '" outerWidth="' + num(COMP.outer) + '" innerWidth="' + num(COMP.inner) + '"/>\n<celldesigner:paint color="' + (o.colour || COMP.colour) + '" scheme="Color"/>\n' +
-      '<celldesigner:info state="empty" angle="' + DOWN + '"/>\n</celldesigner:compartmentAlias>', 0, t.length, t.indexOf(EXT));
+      '<celldesigner:info state="empty" angle="' + DOWN + '"/>\n</celldesigner:compartmentAlias>', 0, t.length, extEnd(t));
     t = add(t, 'listOfCompartments', '<compartment metaid="' + cid + '" id="' + cid + '" name="' + name + '" size="1" units="volume" outside="' + (out ? out.compartment : 'default') +
       '">\n<annotation>\n<celldesigner:extension>\n<celldesigner:name>' + name + '</celldesigner:name>\n</celldesigner:extension>\n</annotation>\n</compartment>', 0, t.length);
     // what it is drawn round moves into it (membership follows the boxes, as the editor's GraphML nests
@@ -278,7 +334,7 @@
   function holder(t, b) { return compartments(t).filter(function (C) { return C.box && ed.inside(b, C.box); }).sort(function (p, r) { return p.box[2] * p.box[3] - r.box[2] * r.box[3]; })[0] || null; }
   // the compartment an alias is in: its compartmentAlias's, else its species' (a compartment's: its outside), 'default' when none
   function where(t, A) {
-    if (A.kind === 'compartmentAlias') return at(head(t, span(t, '<compartment(?=\\s)[^>]*\\sid="' + q(A.compartment) + '"')), 'outside') || 'default';
+    if (A.kind === 'compartmentAlias') return at(head(t, compSpan(t, A.compartment)), 'outside') || 'default';
     return A.ca ? alias(t, A.ca).compartment : at(head(t, A.s.sp), 'compartment') || 'default';
   }
   // a reference for a class with one, by name and type (the converter: one per name), null when there is none
@@ -291,7 +347,7 @@
     var id = referenceOf(t, cls, name), r = REF[cls];
     if (id) return [t, id];
     id = next(t, r[3]);
-    return [add(t, CD + r[2], '<celldesigner:' + r[0] + ' id="' + id + '" name="' + name + '" type="' + r[4] + '"/>', 0, t.length, t.indexOf(EXT)), id];
+    return [add(t, CD + r[2], '<celldesigner:' + r[0] + ' id="' + id + '" name="' + name + '" type="' + r[4] + '"/>', 0, t.length, extEnd(t)), id];
   }
   function unused(t, ref) {   // a reference no species names any more goes
     var sp = reference(t, ref);
@@ -318,11 +374,11 @@
       extra = ' compartmentAlias="' + K.id + '"'; ip = [b[0] - K.box[0], b[1] - K.box[1]]; comp = K.compartment;
     }
     if (REF[cls]) { var rr = referenceFor(t, cls, name); t = rr[0]; ref = rr[1]; }
-    t = add(t, CD + ALIASES[cls === 'COMPLEX' ? 'complexSpeciesAlias' : 'speciesAlias'], aliasXml(aid, sid, cls, b, extra, ip, o.colour && o.colour.toLowerCase()), 0, t.length, t.indexOf(EXT));
+    t = add(t, CD + ALIASES[cls === 'COMPLEX' ? 'complexSpeciesAlias' : 'speciesAlias'], aliasXml(aid, sid, cls, b, extra, ip, o.colour && o.colour.toLowerCase()), 0, t.length, extEnd(t));
     if (C) {   // an included species, not in listOfSpecies
       t = add(t, CD + 'listOfIncludedSpecies', '<celldesigner:species id="' + sid + '" name="' + name + '">\n<celldesigner:notes>\n<html xmlns="http://www.w3.org/1999/xhtml">\n' +
         '<head>\n<title/>\n</head>\n<body/>\n</html>\n</celldesigner:notes>\n<celldesigner:annotation>\n<celldesigner:complexSpecies>' + C.species +
-        '</celldesigner:complexSpecies>\n' + identity(cls, ref, name) + '\n</celldesigner:annotation>\n</celldesigner:species>', 0, t.indexOf(EXT),
+        '</celldesigner:complexSpecies>\n' + identity(cls, ref, name) + '\n</celldesigner:annotation>\n</celldesigner:species>', 0, extEnd(t),
         after(t, '>', t.indexOf('<celldesigner:modelDisplay ')));   // after the map's size, as CellDesigner writes it
     } else {
       t = add(t, 'listOfSpecies', '<species metaid="' + sid + '" id="' + sid + '" name="' + name + '" compartment="' + comp + '" initialAmount="0">\n<annotation>\n' +
@@ -336,7 +392,7 @@
   // a compartment's name place (cdrender.namePoint): its name as the file has it, its membrane's thickness (12 where
   // absent), whether it is an oval, the place its namePoint is at (one of NAME_PLACES) or '' when elsewhere; one: ''
   // also where places meet (a box too small to tell them apart), so a rename or a new membrane leaves the name as it is
-  function compName(t, A) { var C0 = span(t, '<compartment(?=\\s)[^>]*\\sid="' + q(A.compartment) + '"'); return unesc(at(head(t, C0), 'name') || A.compartment); }
+  function compName(t, A) { var C0 = compSpan(t, A.compartment); return unesc(at(head(t, C0), 'name') || A.compartment); }
   function compThick(t, A) { var m = /<celldesigner:doubleLine\s(?:[^>]*\s)?thickness="([^"]*)"/.exec(t.slice(A.sp[0], A.sp[1])); return m ? F(m[1]) : 12; }
   function compOval(t, A) { return /<celldesigner:class>OVAL</.test(t.slice(A.sp[0], A.sp[1])); }
   function namePlace(t, id, one) {
@@ -366,7 +422,9 @@
   // identity's (classes without a reference). A protein, gene or RNA, with every species of its reference that had the
   // old name (CellDesigner keeps a species' name as its reference's): onto the reference of the new name when there is
   // one (one reference per name, as the converter; their residue states go, the residues being the old protein's), else
-  // its reference renamed when no other species names it, else a new reference; the old one dropped when unused
+  // its reference renamed when no other species names it, else a new reference; the old one dropped when unused.
+  // A species alias that shares its species, or its entity, with another is split off (split). Every rename drops the
+  // species' identifiers and notes, unless the file gives the new name as its own (ownName); the same name changes nothing
   function rename(t, id, name) {
     var A = alias(t, id), nm = esc(cdName(name)), set = function (open) {   // the name attribute and a <celldesigner:name> inside
       t = attrs(t, span(t, open)[0], [['name', nm]]);
@@ -382,19 +440,123 @@
     }
     if (A.cls === 'DEGRADED') refuse('A degraded species keeps its id as its name.');
     var S = A.s, old = S.name;
+    if (nm === old) return t;   // the name as it was: nothing renamed, its identity kept
+    var same = function (v) { return cdr.plainName(String(v)).replace(/\s+/g, '').toLowerCase(); };   // the names as shown, CellDesigner's codes (_minus_, _space_, _gamma_) read back first
+    var keep = same(nm) === same(old) || ownName(t, S.id, name);   // the same name but for case or spaces ("Tnf" to "TNF"), or a name the file gives the element as its own: its identity kept
+    if (A.kind !== 'complexSpeciesAlias' && !S.inc && aliasesOf(t, S.id).length > 1) return split(t, id, nm, false, keep);   // a copy renamed: a species of its own
+    if (!keep) t = noIdentity(t, S.id);
     if (!S.ref) { set((S.inc ? '<celldesigner:species' : '<species') + '(?=\\s)[^>]*\\sid="' + q(S.id) + '"'); return t; }
     var named = users(t, S.ref), group = named.filter(function (s) { return s === S.id || species(t, s).name === old; });
-    var to = referenceOf(t, A.cls, nm);
+    // another species shows the same entity (its protein and name; a copy pasted in another compartment): this one split
+    // off under the new name, the others as they are
+    if (A.kind !== 'complexSpeciesAlias' && !S.inc && group.length > 1) return split(t, id, nm, true, keep);
+    var key = refKind(t, S), to = referenceOf(t, key, nm);   // a receptor's, an ion channel's, a truncated protein's of its own type
     if (to === S.ref) to = null;
     if (!to && group.length === named.length) t = attrs(t, reference(t, S.ref)[0], [['name', nm]]);
-    else if (!to) { var rr = referenceFor(t, A.cls, nm); t = rr[0]; to = rr[1]; }
+    else if (!to) { var rr = referenceFor(t, key, nm); t = rr[0]; to = rr[1]; }
     group.forEach(function (sid) {
+      if (!keep) t = noIdentity(t, sid);   // every species renamed with it (a complex's member renames its protein's others)
       t = attrs(t, species(t, sid).sp[0], [['name', nm]]);
       if (!to) return;
       var P = species(t, sid), tag = REF[P.cls][1], s = span(t, '<celldesigner:' + tag + '>', P.sp[0], P.sp[1]);
       t = noResidues(put(t, s[0], s[1], '<celldesigner:' + tag + '>' + to + '</celldesigner:' + tag + '>'), sid);
     });
     return unused(t, S.ref);
+  }
+  // the REF key of a species' reference: its class, a protein's type where it has its own (receptor, ion channel, truncated)
+  function refKind(t, S) { var R = S.ref && reference(t, S.ref); return R ? cdr.kindOf(S.cls, at(head(t, R), 'type')) : S.cls; }
+  // a species alias renamed that shares its species with another alias (a copy pasted beside it): split off as a species
+  // of its own under the new name (nm, written), what is seen kept (class, protein type, residues and their states,
+  // structural state, size, colour), its identifiers and notes not carried unless keep (ownName), its catalysed list not; its protein that of the new
+  // name and type where the map has one (its residue states then dropped, as a rename does), else a copy of the old one
+  // under the new name (its residues kept); every line at the alias then names the new species, catalysis listed on the
+  // species that catalyses. The other aliases keep the old species
+  // own: the alias is already the only one of its species (another species shows the same entity): that species renamed
+  // in place, its own protein given, its identifiers and notes dropped unless keep, its lines as they are
+  // a rename keeps the element's identity (its identifiers and notes) only when the file already gives the new name as
+  // the element's own: a Synonyms or Symbol line in its notes, or an HGNC symbol among its identifiers, matched whole,
+  // case and spaces aside; never a mention in free text (notes name other proteins), never looked up outside
+  function ownName(t, sid, name) {
+    var S = species(t, sid), x = t.slice(S.sp[0], S.sp[1]), norm = function (v) { return String(v).replace(/\s+/g, '').toLowerCase(); };
+    var want = norm(name); if (!want) return false;
+    var hgnc = /(?:urn:miriam:hgnc\.symbol:|identifiers\.org\/hgnc\.symbol[:\/])([^"<\s]+)/g, m;
+    while ((m = hgnc.exec(x))) if (norm(decodeURIComponent(m[1])) === want) return true;
+    var notes = (/<notes>([\s\S]*?)<\/notes>/.exec(x) || /<celldesigner:notes>([\s\S]*?)<\/celldesigner:notes>/.exec(x) || [])[1];
+    if (!notes) return false;
+    var plain = notes.replace(/<br\s*\/?>|<\/(?:p|div|li)>/gi, '\n').replace(/<[^>]*>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'");
+    return plain.split(/\r?\n/).some(function (line) {
+      var l = /^\s*(?:synonyms?|symbol)\s*:\s*(.*)$/i.exec(line);
+      return l && l[1].split(/[,;]/).some(function (v) { return norm(v) === want; });
+    });
+  }
+  // a species without its identifiers and notes (a rename that is not to a name of its own)
+  function noIdentity(t, sid) {
+    var S = species(t, sid), x = t.slice(S.sp[0], S.sp[1]);
+    var y = x.replace(/\r?\n?<notes>[\s\S]*?<\/notes>/, '').replace(/\r?\n?<celldesigner:notes>[\s\S]*?<\/celldesigner:notes>/, '').replace(/\r?\n?<rdf:RDF[\s\S]*?<\/rdf:RDF>/g, '');
+    return y === x ? t : put(t, S.sp[0], S.sp[1], y);
+  }
+  function split(t, id, nm, own, keep) {
+    var A = alias(t, id), S = A.s, sid = own ? S.id : next(t, 's'), seg = t.slice(S.sp[0], S.sp[1]), states = true, mt = null;
+    seg = seg.replace(/^<species(?=\s)[^>]*>/, function (tag) {
+      tag = tag.replace(/\sid="[^"]*"/, ' id="' + sid + '"').replace(/\sname="[^"]*"/, function () { return ' name="' + nm + '"'; });   // a function: a typed "$&" or "$'" stays as typed
+      mt = at(tag, 'metaid');
+      return own ? tag : tag.replace(/\smetaid="[^"]*"/, ' metaid="' + sid + '"');   // renamed in place: its metaid as it was
+    });
+    if (!own && mt != null && mt !== sid) seg = seg.split('rdf:about="#' + mt + '"').join('rdf:about="#' + sid + '"');   // the kept identifiers follow the new metaid, as SBML reads them
+    if (!keep) seg = seg.replace(/\r?\n?<notes>[\s\S]*?<\/notes>/, '').replace(/\r?\n?<rdf:RDF[\s\S]*?<\/rdf:RDF>/g, '');
+    if (!own) seg = seg.replace(/\r?\n?<celldesigner:listOfCatalyzedReactions>[\s\S]*?<\/celldesigner:listOfCatalyzedReactions>/, '');
+    seg = seg.replace(/(<celldesigner:name>)[^<]*(<\/celldesigner:name>)/, function (all_, a, b) { return a + nm + b; });
+    if (S.ref) {
+      var key = refKind(t, S), r = REF[key], to = referenceOf(t, key, nm);
+      if (to) states = false;
+      else {   // a copy of the old reference under the new name, its type and residues with it
+        var R0 = reference(t, S.ref), rt = t.slice(R0[0], R0[1]);
+        to = next(t, r[3]);
+        rt = rt.replace(/^<[^>]*>/, function (tag) { return tag.replace(/\sid="[^"]*"/, ' id="' + to + '"').replace(/\sname="[^"]*"/, function () { return ' name="' + nm + '"'; }); });
+        t = add(t, CD + r[2], rt, 0, t.length, extEnd(t));
+      }
+      seg = seg.replace(new RegExp('(<celldesigner:' + r[1] + '>)[^<]*(<)'), '$1' + to + '$2');
+      if (!states) seg = seg.replace(/\r?\n?<celldesigner:listOfModifications>[\s\S]*?<\/celldesigner:listOfModifications>/, '');
+    }
+    var S2 = species(t, S.id), e = eol(t, S2.sp[1]);
+    if (own) return put(t, S2.sp[0], S2.sp[1], seg);
+    t = put(t, e, e, seg + '\n');
+    t = attrs(t, alias(t, id).sp[0], [['species', sid]]);
+    var cat = [], i = 0, rs;
+    while ((rs = span(t, '<reaction(?=\\s)', i))) {   // every line at the alias: the new species
+      var x = t.slice(rs[0], rs[1]);
+      if (x.indexOf('"' + id + '"') < 0 && x.indexOf('>' + id + '<') < 0 && x.indexOf(',' + id) < 0 && x.indexOf(id + ',') < 0) { i = rs[1]; continue; }
+      var y = x.replace(/<celldesigner:\w+\s[^>]*>/g, function (tag) {
+        if (at(tag, 'alias') === id) ['species', 'reactant', 'product'].forEach(function (k) { if (at(tag, k) === S.id) tag = tag.replace(new RegExp('\\s' + k + '="[^"]*"'), ' ' + k + '="' + sid + '"'); });
+        var al = at(tag, 'aliases'), md = at(tag, 'modifiers');
+        if (al && md) {
+          var a1 = al.split(','), m1 = md.split(',');
+          if (a1.length === m1.length && a1.indexOf(id) >= 0) {
+            a1.forEach(function (a, k) { if (a === id && m1[k] === S.id) m1[k] = sid; });
+            tag = tag.replace(/\smodifiers="[^"]*"/, ' modifiers="' + m1.join(',') + '"');
+            if (/^(UNKNOWN_)?CATALYSIS$/.test(at(tag, 'type') || '')) cat.push(at(head(t, rs), 'id'));
+          }
+        }
+        return tag;
+      });
+      // SBML's references: one naming the alias moves; one naming none (a file of CellDesigner 4.0's form) moves when no
+      // CellDesigner tag of the reaction still names the old species, else stays (two aliases of it in one reaction)
+      var old_ = new RegExp('\\s(?:species|reactant|product)="' + q(S.id) + '"|\\smodifiers="(?:[^"]*,)?' + q(S.id) + '[,"]');
+      var still = (y.match(/<celldesigner:\w+\s[^>]*>/g) || []).some(function (tag) { return old_.test(tag); });
+      y = y.replace(/<(speciesReference|modifierSpeciesReference)(?=\s)[^>]*?(?:\/>|>[\s\S]*?<\/\1>)/g, function (m) {
+        var tag = head(m, [0]), named = /<celldesigner:alias>([^<]*)</.exec(m);
+        if (at(tag, 'species') !== S.id || (named ? named[1] !== id : still)) return m;
+        return m.replace(/^(<\w+(?=\s)[^>]*?\sspecies=")[^"]*"/, function (all_, a) { return a + sid + '"'; });
+      });
+      t = put(t, rs[0], rs[1], y);
+      i = rs[0] + y.length;
+    }
+    cat.forEach(function (rid) {   // catalysis listed on the species that catalyses: the new one, and the old one only while one of its aliases still does
+      t = catalyze(t, sid, rid);
+      var still = new RegExp('type="(?:UNKNOWN_)?CATALYSIS"[^>]*\\smodifiers="(?:[^"]*,)?' + q(S.id) + '(?:,[^"]*)?"').test(t.slice(rspan(t, rid)[0], rspan(t, rid)[1]));
+      if (!still) t = uncatalyze(t, S.id, rid);
+    });
+    return t;
   }
   // a class changed into one of the palette's: the identity's reference (the one of the new class's name and type) or
   // name; residue states dropped when the protein changes (the residues are the protein's); the old reference dropped when
@@ -405,7 +567,7 @@
     var A = entity(t, id), was = A.cls;
     if (!LOOK[cls]) fail('The CellDesigner class ' + cls + ' is not offered.');
     if (cls === 'COMPLEX' || was === 'COMPLEX') refuse('A complex and a single species cannot be changed into one another: delete it and draw anew.');
-    if (cls === was) return t;
+    if (cls === was) return cls === 'PROTEIN' ? protGeneric(t, A.s) : t;
     var hd = cls === 'DEGRADED' && inState(t, A.species, '<celldesigner:homodimer>');   // a degraded species is no multimer: the count to 1 first, its box with it, a count of 1 dropped
     if (hd) { t = +/>(\d+)</.exec(t.slice(hd[0], hd[1]))[1] > 1 ? homodimer(t, id, 1) : drop(t, hd, [CD + 'state']); A = entity(t, id); }
     var S = A.s, name = S.name, ref = null;
@@ -424,6 +586,17 @@
       if (now && (LOOK[was] && now === LOOK[was][2] || cols && cols.from && now === cols.from)) t = attrs(t, p[0], [['color', cols && cols.to || LOOK[cls][2]]]);
     });
     return t;
+  }
+
+  // a receptor, ion channel or truncated protein made a protein (Change identity's Protein): its protein's type GENERIC, as
+  // Replace with SBGN glyphs writes it (name, residues and their states kept; the type is the protein's, so every species
+  // of that protein turns with it); a receptor's bend points kept where they are drawn (keptBends)
+  function protGeneric(t, S) {
+    var P = S && S.ref ? reference(t, S.ref) : null, ty = P ? at(head(t, P), 'type') : null;
+    if (!ty || ty === 'GENERIC') return t;
+    var before = ty === 'RECEPTOR' && /<celldesigner:editPoints[\s>]|\seditPoints="/.test(t) ? ed.graphml(t, null, { DOMParser: DP }) : null;
+    t = attrs(t, P[0], [['type', 'GENERIC']]);
+    return before ? keptBends(t, before) : t;
   }
 
   // ---- reactions ----
@@ -481,7 +654,7 @@
   // species' listOfCatalyzedReactions (CellDesigner lists every modifier there, not only catalysts)
   function addMods(t, rid, els, ins) {
     var R = parts(t, rid);
-    t = add(t, CD + 'listOfModification', els.join('\n'), R.x[0], R.x[1], R.x[1] - EXT.length);
+    t = add(t, CD + 'listOfModification', els.join('\n'), R.x[0], R.x[1], t.lastIndexOf('</', R.x[1] - 1));   // before the extension's end tag, or the annotation's (4.0's layout)
     var rs = rspan(t, rid), meta = metas(t);
     t = add(t, 'listOfModifiers', ins.map(function (A) { return sref('modifierSpeciesReference', meta(), A); }).join('\n'), rs[0], rs[1], after(t, '</listOfProducts>', rs[0]));
     ins.forEach(function (A) { t = catalyze(t, A.species, rid); });
@@ -505,12 +678,11 @@
       '">\n' + scheme(false) + '\n' + LINE + '\n</celldesigner:modification>';
     return { text: addMods(t, rid, [el], [A]), part: 'm' + R.mods.length };
   }
-  function sbgn(t) {   // -> { text, n }: every (UNKNOWN_)POSITIVE_INFLUENCE (a reaction's type, a gate's output, its inputs' lines) the open triangle
-    var n = 0;
-    // only where CellDesigner writes a type (reactionType, a line's type, a gate's modificationType), never a name or a note
-    var to = function (m, a, u) { n++; return a + (u || '') + 'REDUCED_PHYSICAL_STIMULATION'; };
-    t = t.replace(/(<celldesigner:reactionType>\s*)(UNKNOWN_)?POSITIVE_INFLUENCE(?=\s*<)/g, to).replace(/(\s(?:type|modificationType)=["'])(UNKNOWN_)?POSITIVE_INFLUENCE(?=["'])/g, to);
-    return { text: t, n: n };
+  // the file's way of writing a stimulation between species: POSITIVE_INFLUENCE where most of its reduced stimulations
+  // (a reaction's type, a gate's output, dashed or not) are written so, else REDUCED_PHYSICAL_STIMULATION (SBGN's, also on a tie)
+  function stimStyle(t) {
+    var n = function (k) { return (t.match(new RegExp('(?:<celldesigner:reactionType>\\s*|\\smodificationType=["\'])(?:UNKNOWN_)?' + k + '(?=["\'<\\s])', 'g')) || []).length; };
+    return n('POSITIVE_INFLUENCE') > n('REDUCED_PHYSICAL_STIMULATION') ? 'POSITIVE_INFLUENCE' : 'REDUCED_PHYSICAL_STIMULATION';
   }
   function reactionType(t, rid, type) {
     var R = parts(t, rid), fam = function (x) { return FULL.indexOf(x) >= 0 ? 1 : /INFLUENCE|REDUCED/.test(x) ? 2 : 0; };
@@ -526,6 +698,21 @@
     var R = parts(t, rid);
     if (TWO_WAY.indexOf(R.type) < 0) refuse('A ' + R.type + ' is not reversible: only a reaction with a process is.');
     return attrs(t, R.rs[0], [['reversible', on ? null : 'false']]);
+  }
+  // an added reactant's or product's line (line '|r<n>' or '|p<n>' of reaction rid): its type, Curve or Straight
+  // (celldesigner:line type, the only line CellDesigner lets be curved), and whether it has bend points of its own
+  // (CellDesigner draws a Curve with bend points as a straight one); linkLine writes the type
+  function linkOf(t, rid, line) {
+    var m = /^([rp])(\d+)$/.exec(line), R = parts(t, rid), l = m && (m[1] === 'r' ? R.rl : R.pl)[+m[2]];
+    if (!l) fail('No added reactant or product ' + line + ' on ' + rid + '.');
+    var ln = span(t, '<celldesigner:line[\\s/>]', l.sp[0], l.sp[1]), ep = span(t, '<celldesigner:editPoints[\\s>]', l.sp[0], l.sp[1]);
+    return { ln: ln, curve: !!ln && at(head(t, ln), 'type') === 'Curve', bends: !!ep && /\d/.test(t.slice(ep[0], ep[1]).replace(/<celldesigner:editPoints[^>]*>/, '')) };
+  }
+  function linkInfo(t, rid, line) { var L = linkOf(t, rid, line); return { curve: L.curve, bends: L.bends }; }
+  function linkLine(t, rid, line, curve) {
+    var L = linkOf(t, rid, line);
+    if (!L.ln) fail('The line ' + line + ' of ' + rid + ' has no line element to write its type on.');
+    return attrs(t, L.ln[0], [['type', curve ? 'Curve' : 'Straight']]);
   }
   function modifierType(t, rid, n, type) {
     var R = parts(t, rid), m = R.mods[n];
@@ -626,7 +813,7 @@
     }
     // between entities: a BOOLEAN_LOGIC_GATE reaction, the inputs its base reactants, the target its base product
     var T = end(t, o.target);
-    out = out || 'REDUCED_TRIGGER';   // as in CellDesigner's save of the gate cases
+    out = out || stimStyle(t);   // a stimulation, in the file's way (stimStyle); a trigger is among the rarest outputs in the maps
     if (REDUCED.indexOf(out) < 0) refuse('A gate\'s output ' + out + ' is not a reduced notation type.');
     G = mean(C.concat([centre(T)])); pt = num(G[0]) + ',' + num(G[1]);
     var r2 = newReaction(t, 'BOOLEAN_LOGIC_GATE', ins, T, '<celldesigner:connectScheme connectPolicy="direct"/>\n<celldesigner:editPoints>' + pt + '</celldesigner:editPoints>',
@@ -727,7 +914,7 @@
     });
     // only the reactions whose text names a removed alias
     var named = new RegExp('["\',>](?:' + Array.from(S).map(q).join('|') + ')["\',<]'), rids = [], i = 0, o;
-    while ((o = t.indexOf('<reaction ', i)) >= 0) { var e = t.indexOf('</reaction>', o); if (named.test(t.slice(o, e))) rids.push(at(head(t, [o]), 'id')); i = e; }
+    while ((o = t.indexOf('<reaction ', i)) >= 0) { var e = t.indexOf('</reaction>', o); if (named.test(t.slice(o, e))) rids.push(at(head(t, [o]), 'id') || at(head(t, [o]), 'metaid')); i = e; }
     rids.forEach(function (rid) {
       var R = parts(t, rid), al = function (p) { return at(p.tag, 'alias'); };
       if (R.type === 'BOOLEAN_LOGIC_GATE' && !R.bp.map(al).some(S.has, S)) {
@@ -754,7 +941,7 @@
     });
     list.forEach(function (A) {
       if (A.kind === 'compartmentAlias' && t.indexOf(' compartment="' + A.compartment + '"') < 0)
-        t = drop(t, span(t, '<compartment(?=\\s)[^>]*\\sid="' + q(A.compartment) + '"'), ['listOfCompartments']);
+        t = drop(t, compSpan(t, A.compartment), ['listOfCompartments']);
     });
     return t;
   }
@@ -896,6 +1083,7 @@
   // a residue removed from the protein, and its state from every species of the protein
   function residueRemove(t, id, n) {
     var r = residueAt(t, id, n), ref = r[0].s.ref;
+    t = sitesForget(t, ref, r[1], at(r[2].tag, 'name'));
     users(t, ref).forEach(function (sid) {
       var s = inState(t, sid, '<celldesigner:modification(?=\\s)[^>]*\\sresidue="' + q(r[1]) + '"');
       if (s) t = drop(t, s, [CD + 'listOfModifications', CD + 'state']);
@@ -919,6 +1107,7 @@
       return t;
     }
     if (st && !replace) refuse('This species already has a structural state; CellDesigner keeps one free text there.');
+    if (!st && A.cls === 'SIMPLE_MOLECULE') refuse('CellDesigner draws no structural state on a simple molecule.');   // a file's own one kept, changed or removed
     if (st) return attrs(t, span(t, '<celldesigner:structuralState ', st[0], st[1])[0], [['structuralState', esc(txt)]]);
     t = toState(t, sid, list(t, CD + 'listOfStructuralStates', '<celldesigner:structuralState structuralState="' + esc(txt) + '"/>'));
     aliasesOf(t, sid).forEach(function (a) {
@@ -966,8 +1155,177 @@
   // a residue's site name, on the protein's reference (every species of the protein shows it); empty: no name
   function residueName(t, id, n, name) {
     var r = residueAt(t, id, n), tag = r[2].tag;
-    if (name && at(tag, 'name') == null && / side="/.test(tag)) return put(t, r[2].sp[0], r[2].sp[0] + tag.length, tag.replace(' side="', ' name="' + esc(name) + '" side="'));   // before side, where CellDesigner writes it
+    if (name && at(tag, 'name') == null && / side="/.test(tag)) return put(t, r[2].sp[0], r[2].sp[0] + tag.length, tag.replace(' side="', function () { return ' name="' + esc(name) + '" side="'; }));   // before side, where CellDesigner writes it
     return attrs(t, r[2].sp[0], [['name', name ? esc(name) : null]]);
+  }
+  // ---- sites shown or hidden (notes/sites-per-map.md) ----
+  // A residue's site is drawn by its name on the protein's reference (every species of the protein draws it). Hidden,
+  // the residue has no name and its site is kept in two places CellDesigner keeps through a save and draws nothing of:
+  // the protein's notes line Residue sites: rs1=S1177 rs2=C26 (by residue id, a space or % in a site written %20, %25),
+  // read first; and each species' notes line PTM: P@S1177 Pa@C26 (the converter's form: the residue's symbol on that
+  // species, then the site; a site with a space left out), read where the first line is missing (another tool's file)
+  // by the entry of the residue's symbol, in the residues' order. sitesOut moves every name into those lines, sitesIn
+  // moves them back; the lines' other entries, and the notes' other text, stay. Notes made for a line alone go with it,
+  // so out and back give the text back. A protein no species names keeps its names (drawn nowhere).
+  var SYM = { phosphorylated: 'P', acetylated: 'Ac', ubiquitinated: 'Ub', methylated: 'Me', hydroxylated: 'OH', glycosylated: 'G', myristoylated: 'My',
+    palmytoylated: 'Pa', prenylated: 'Pr', sulfated: 'S', protonated: 'H', "don't care": '*', unknown: '?', empty: '' };
+  var PTM_SITE = /^[^@\s]*@\S+$/, RES_LINE = 'Residue sites:';
+  function symOf(st) { return st && Object.prototype.hasOwnProperty.call(SYM, st) ? SYM[st] : ''; }
+  function siteEnc(s) { return s.replace(/%/g, '%25').replace(/\s/g, function (c) { return c === ' ' ? '%20' : encodeURIComponent(c); }); }
+  function siteDec(s) { try { return decodeURIComponent(s); } catch (e) { return s; } }
+  function notesTags(inc) { return inc ? [NOTES0.replace('<notes>', '<celldesigner:notes>'), NOTES1.replace('</notes>', '</celldesigner:notes>'), '<celldesigner:notes>', '</celldesigner:notes>'] : [NOTES0, NOTES1, '<notes>', '</notes>']; }
+  function notesAt(t, sp, inc) {   // an element's own notes (an included species' or a protein's celldesigner:notes): [start, end] or null
+    var N = notesTags(inc), h = t.indexOf('>', sp[0]) + 1, an = inc ? null : span(t, '<annotation[\\s>]', h, sp[1]), n = t.indexOf(N[2], h);
+    if (an && n >= 0 && n > an[0] && n < an[1]) n = t.indexOf(N[2], an[1]);
+    return n >= 0 && n < sp[1] ? [n, t.indexOf(N[3], n) + N[3].length] : null;
+  }
+  function lineIn(t, n, key, ok) {   // the notes' line key: { a, b (its entries' text in t), items }, or null
+    if (!n) return null;
+    var seg = t.slice(n[0], n[1]), re = new RegExp('(^|>|\\n)[ \\t]*' + q(key) + '[ \\t]*([^\\n<]*)', 'g'), m;
+    while ((m = re.exec(seg))) {
+      var ts = m[2].trim().split(/\s+/).filter(Boolean).map(unesc);
+      if (ts.length && ts.every(ok)) { var a = n[0] + m.index + m[0].length - m[2].length; return { a: a, b: a + m[2].length, items: ts }; }
+    }
+    return null;
+  }
+  function ptmLine(t, n) { return lineIn(t, n, 'PTM:', function (x) { return PTM_SITE.test(x); }); }
+  function resLine(t, n) { return lineIn(t, n, RES_LINE, function (x) { return /^[^=\s]+=\S+$/.test(x); }); }
+  function lineAdd(t, E, sp, inc, n, L, key, add) {   // entries added first in the line, the line or its notes made where missing
+    if (!add.length) return;
+    if (L) { E.push([L.a, L.a, py.escape(add.join(' ')) + ' ']); return; }
+    var line = key + ' ' + py.escape(add.join(' ')), N = notesTags(inc);
+    if (n) {
+      var b = /(<(?:\w+:)?body\b[^>]*?)(\/?)>/.exec(t.slice(n[0], n[1]));
+      if (b && b[2]) E.push([n[0] + b.index, n[0] + b.index + b[0].length, b[1] + '>\n' + line + '\n</' + /^<([\w:]+)/.exec(b[1])[1] + '>']);   // <body/>: the line on its own, so taking it out gives <body/> back
+      else if (b) { var a0 = n[0] + b.index + b[0].length; E.push([a0, a0, line + '\n']); }
+      else { var e0 = n[1] - N[3].length; E.push([e0, e0, NOTES0.slice(8) + line + NOTES1.slice(0, -8)]); }
+      return;
+    }
+    var h = eol(t, t.indexOf('>', sp[0]) + 1);
+    E.push([h, h, N[0] + line + N[1] + '\n']);
+  }
+  function lineSet(t, E, n, L, left, inc) {   // the line's entries set to left; none: the line out, and notes left empty out
+    if (left.length) { E.push([L.a, L.b, py.escape(left.join(' '))]); return; }
+    var seg = t.slice(n[0], n[1]), j = L.b - n[0], i = L.a - n[0];
+    while (i > 0 && seg[i - 1] !== '>' && seg[i - 1] !== '\n') i--;
+    if (seg[j] === '\n') j++; else if (seg[i - 1] === '\n') i--;
+    var s2 = (seg.slice(0, i) + seg.slice(j)).replace(/(<(?:\w+:)?body\b[^>]*)>\r?\n<\/(?:\w+:)?body>/, '$1/>'), N = notesTags(inc);
+    if (s2.replace(/\r\n/g, '\n') === N[0] + N[1]) E.push([n[0], eol(t, n[1]), '']);   // notes made for the line alone
+    else E.push([n[0], n[1], s2, true]);   // the file's own text, its line ends as they are
+  }
+  function siteSpecies(t) {   // every species naming a protein, with its residues' states: [{ S, ref, st: { residue: state } }]
+    var out = [], re = /<(celldesigner:)?species(?=\s)[^>]*?(\/>|>[\s\S]*?<\/\1species>)/g, m;   // one pass: a species holds no species
+    while ((m = re.exec(t))) {
+      var S = { sp: [m.index, m.index + m[0].length], inc: !!m[1] }, body = m[0], r = /<celldesigner:proteinReference>([^<]*)</.exec(body);
+      if (!r) continue;
+      var st = {}, re2 = /<celldesigner:modification\s[^>]*>/g, x;
+      while ((x = re2.exec(body))) st[at(x[0], 'residue')] = at(x[0], 'state');
+      out.push({ S: S, ref: r[1], st: st });
+    }
+    return out;
+  }
+  function proteinsOf(t) {   // protein id -> { sp, rs: its residues [{ sp, tag, id, name }] }
+    var P = {}, lp = span(t, '<celldesigner:listOfProteins[\\s>]');
+    if (!lp) return P;
+    all(t, '<celldesigner:protein(?=\\s)', lp).forEach(function (p) {
+      P[at(p.tag, 'id')] = { sp: p.sp, rs: all(t, '<celldesigner:modificationResidue ', p.sp).map(function (r) { var nm = at(r.tag, 'name'); return { sp: r.sp, tag: r.tag, id: at(r.tag, 'id'), name: nm == null ? '' : unesc(nm) }; }) };
+    });
+    return P;
+  }
+  function editsDone(t, E) { E.sort(function (x, y) { return y[0] - x[0]; }).forEach(function (e) { t = e[3] ? t.slice(0, e[0]) + e[2] + t.slice(e[1]) : put(t, e[0], e[1], e[2]); }); return t; }
+  function sitesOut(t) {
+    var P = proteinsOf(t), E = [], sp = siteSpecies(t), used = {};
+    sp.forEach(function (o) { used[o.ref] = 1; });
+    var hid = Object.keys(P).filter(function (k) { return used[k] && P[k].rs.some(function (r) { return r.name; }); });
+    if (!hid.length) return t;
+    sp.forEach(function (o) {
+      if (hid.indexOf(o.ref) < 0) return;
+      var n = notesAt(t, o.S.sp, o.S.inc), L = ptmLine(t, n);
+      var add = P[o.ref].rs.filter(function (r) { return r.name && !/\s/.test(r.name); }).map(function (r) { return symOf(o.st[r.id]) + '@' + r.name; })
+        .filter(function (x) { return !L || L.items.indexOf(x) < 0; });
+      lineAdd(t, E, o.S.sp, o.S.inc, n, L, 'PTM:', add);
+    });
+    hid.forEach(function (k) {
+      var p = P[k], n = notesAt(t, p.sp, true), L = resLine(t, n), named = p.rs.filter(function (r) { return r.name; });
+      var ids = named.map(function (r) { return r.id; }), add = named.map(function (r) { return r.id + '=' + siteEnc(r.name); });
+      if (L) {   // an entry of the same residue replaced
+        var keep = L.items.filter(function (x) { return ids.indexOf(x.slice(0, x.indexOf('='))) < 0; });
+        if (keep.length !== L.items.length) { E.push([L.a, L.b, py.escape(add.concat(keep).join(' '))]); add = []; }
+      }
+      lineAdd(t, E, p.sp, true, n, L, RES_LINE, add);
+      named.forEach(function (r) { E.push([r.sp[0], r.sp[0] + r.tag.length, r.tag.replace(/\sname="[^"]*"/, '')]); });
+    });
+    return editsDone(t, E);
+  }
+  function sitesIn(t) {
+    var P = proteinsOf(t), E = [], named = {}, sp = siteSpecies(t), fromLine = {};
+    Object.keys(P).forEach(function (k) {   // the protein's own line first
+      var p = P[k], n = notesAt(t, p.sp, true), L = resLine(t, n);
+      if (!L) return;
+      var left = [];
+      L.items.forEach(function (x) {
+        var id = x.slice(0, x.indexOf('=')), r = p.rs.filter(function (q) { return q.id === id; })[0];
+        if (r && !r.name && named[k + '|' + id] == null) { named[k + '|' + id] = siteDec(x.slice(x.indexOf('=') + 1)); fromLine[k + '|' + id] = 1; } else left.push(x);
+      });
+      if (left.length !== L.items.length) lineSet(t, E, n, L, left, true);
+    });
+    sp.forEach(function (o) {   // where no line names a residue: its species' PTM entry of its symbol, in the residues' order
+      var L = ptmLine(t, notesAt(t, o.S.sp, o.S.inc)), rs = P[o.ref] ? P[o.ref].rs : [];
+      if (!L) return;
+      var left = L.items.slice();
+      rs.forEach(function (r) { var nm = named[o.ref + '|' + r.id], k = nm == null ? -1 : left.indexOf(symOf(o.st[r.id]) + '@' + nm); if (k >= 0) left.splice(k, 1); });
+      rs.forEach(function (r) {
+        if (r.name || named[o.ref + '|' + r.id] != null) return;
+        var sym = symOf(o.st[r.id]), k = left.findIndex(function (x) { return x.slice(0, x.indexOf('@')) === sym; });
+        if (k >= 0) named[o.ref + '|' + r.id] = left.splice(k, 1)[0].slice(sym.length + 1);
+      });
+    });
+    if (!Object.keys(named).length) return t;
+    sp.forEach(function (o) {   // each species' entries of the residues named taken out of its line
+      var n = notesAt(t, o.S.sp, o.S.inc), L = ptmLine(t, n);
+      if (!L) return;
+      var left = L.items.slice(), took = false;
+      (P[o.ref] ? P[o.ref].rs : []).forEach(function (r) {   // its entry by symbol and site, else (a state changed since) by site alone
+        var nm = named[o.ref + '|' + r.id], k = nm == null ? -1 : left.indexOf(symOf(o.st[r.id]) + '@' + nm);
+        if (k < 0 && nm != null && fromLine[o.ref + '|' + r.id]) k = left.findIndex(function (x) { return x.slice(x.indexOf('@') + 1) === nm; });
+        if (k >= 0) { left.splice(k, 1); took = true; }
+      });
+      if (took) lineSet(t, E, n, L, left, o.S.inc);
+    });
+    Object.keys(P).forEach(function (k) { P[k].rs.forEach(function (r) {
+      var nm = named[k + '|' + r.id];
+      if (nm == null) return;
+      var tag = r.tag.replace(/(\sid="[^"]*")/, function (all_, a) { return a + ' name="' + esc(nm) + '"'; });   // after the id, where CellDesigner and MINERVA write it
+      E.push([r.sp[0], r.sp[0] + r.tag.length, tag]);
+    }); });
+    return editsDone(t, E);
+  }
+  // a residue's hidden site forgotten with it: its entry in the protein's Residue sites line, and the PTM entry of
+  // that site in each species' notes (by its symbol there), so the site goes to no later residue
+  function sitesForget(t, ref, rid, name) {
+    var P = proteinsOf(t)[ref], E = [];
+    if (!P) return t;
+    var n = notesAt(t, P.sp, true), L = resLine(t, n), site = name ? unesc(name) : null;
+    if (L) {
+      var left = L.items.filter(function (x) { var id = x.slice(0, x.indexOf('=')); if (id === rid && site == null) site = siteDec(x.slice(id.length + 1)); return id !== rid; });
+      if (left.length !== L.items.length) lineSet(t, E, n, L, left, true);
+    }
+    if (site != null) siteSpecies(t).forEach(function (o) {
+      if (o.ref !== ref) return;
+      var m = notesAt(t, o.S.sp, o.S.inc), M = ptmLine(t, m);
+      if (!M) return;
+      var k = M.items.indexOf(symOf(o.st[rid]) + '@' + site);
+      if (k >= 0) lineSet(t, E, m, M, M.items.slice(0, k).concat(M.items.slice(k + 1)), o.S.inc);
+    });
+    return editsDone(t, E);
+  }
+  function sitesState(t) {   // { drawn: a residue named on a protein a species names, hidden: a site sitesIn would draw }
+    var drawn = false;
+    if (/<celldesigner:modificationResidue\s[^>]*\sname="[^"]/.test(t)) {
+      var P = proteinsOf(t);
+      drawn = siteSpecies(t).some(function (o) { return P[o.ref] && P[o.ref].rs.some(function (r) { return r.name; }); });
+    }
+    return { drawn: drawn, hidden: !drawn && sitesIn(t) !== t };
   }
   // a residue's place: its angle on the protein's reference (CellDesigner keeps it there, so every species of the
   // protein shows it at that place), in radians, 0 the right, pi/2 the top
@@ -1087,7 +1445,7 @@
     t = drop(t, S.sp, ['listOfSpecies']);
     var mine = t.indexOf('<celldesigner:complexSpecies>' + S.id + '</');   // a complex's species before its members' (as CellDesigner lists them)
     if (mine >= 0) { var o = t.lastIndexOf('<celldesigner:species ', mine); t = put(t, o, o, inc + '\n'); }
-    else t = add(t, CD + 'listOfIncludedSpecies', inc, 0, t.indexOf(EXT), after(t, '>', t.indexOf('<celldesigner:modelDisplay ')));
+    else t = add(t, CD + 'listOfIncludedSpecies', inc, 0, extEnd(t), after(t, '>', t.indexOf('<celldesigner:modelDisplay ')));
     if (A.kind === 'complexSpeciesAlias') {   // a complex, with the complexes inside it, after the complex now holding it
       var sub = [id];
       for (var k = 0; k < sub.length; k++) inside(t, 'complexSpeciesAlias', sub[k]).forEach(function (m) { if (alias(t, m).kind === 'complexSpeciesAlias') sub.push(m); });
@@ -1128,6 +1486,7 @@
       var sz = {};
       while ((m = re.exec(t))) {
         var k = kind[m[2]], b = k && /<celldesigner:bounds [^>]*\sw="([^"]+)"[^>]*\sh="([^"]+)"/.exec(m[0]);
+        if (b && k === 'SIMPLE_MOLECULE' && Math.abs(F(b[1]) - F(b[2])) > 0.5) b = null;   // a new simple molecule a circle (as sbgn_edit defaults): only the map's circles give their size
         if (b) { var Z = sz[k] || (sz[k] = { all: 0, best: null }), key = F(b[1]) + ',' + F(b[2]); Z.all++; Z[key] = (Z[key] || 0) + 1; if (!Z.best || Z[key] > Z[Z.best]) Z.best = key; }
         var u = k && /<celldesigner:usualView>[\s\S]*?<celldesigner:paint color="([0-9a-fA-F]{8})"/.exec(m[0]);
         if (!u) continue;
@@ -1344,7 +1703,7 @@
   function participants(t, rid) {   // a reaction's reactants then products, each { line, name, value } (stoichiometry's line ids), [] where it has none
     var R; try { R = parts(t, rid); } catch (e) { return []; }
     if (FULL.indexOf(R.type) < 0 || R.br.length !== 1 || R.bp.length !== 1) return [];
-    var one = function (line, P) { var al = at(P.tag, 'alias'), A; try { A = aliasInfo(t, al); } catch (e) { A = null; } return { line: line, name: A && A.name ? cdr.plainName(A.name) : al, value: stoichiometry(t, line) }; };
+    var one = function (line, P) { var al = at(P.tag, 'alias'), A; try { A = aliasInfo(t, al); } catch (e) { A = null; } return { line: line, name: A && A.name ? shownName(A.name) : al, value: stoichiometry(t, line) }; };
     return [one(rid + '|a', R.br[0])].concat(R.rl.map(function (P, n) { return one(rid + '|r' + n, P); }), [one(rid + '|b', R.bp[0])], R.pl.map(function (P, n) { return one(rid + '|p' + n, P); }))
       .filter(function (p) { return p.value !== undefined; });
   }
@@ -1363,14 +1722,815 @@
     if (lineWidth(t, eid) === w) return t;   // the same number as the file writes it (1 for 1.0): no change
     return attrs(t, L[0], [['width', String(w % 1 ? w : w.toFixed(1))]]);
   }
-  function aliasInfo(t, id) {
-    var A = alias(t, id), C = A.kind === 'compartmentAlias' ? span(t, '<compartment(?=\\s)[^>]*\\sid="' + q(A.compartment) + '"') : null;
-    var hd = A.s && /<celldesigner:homodimer>(\d+)</.exec(t.slice(A.s.sp[0], A.s.sp[1]));
-    return { kind: A.kind, cls: A.cls || null, id: A.species || A.compartment, name: A.s ? A.s.name : C ? at(head(t, C), 'name') : null, complex: A.complex, box: A.box, homodimer: hd ? +hd[1] : 1 };
+  // ---- MINERVA's pictures ----
+  // A picture is the line 'Glyph: glyphs/x.png' in an element's notes, as MINERVA reads it: a compartment's or a top-level
+  // species' SBML notes (a complex's too; its members' are not read), and a layer text's layerNotes (a background).
+  // MINERVA may write 'Z-Index: n' and 'SemanticZoomLevelTransparency: n' beside it. Written as MINERVA's own projects and
+  // the packer of the collections write it: the line first in the notes' body, the rest of the notes kept; CellDesigner
+  // shows the lines as text and draws nothing. Removed, the Glyph line goes with MINERVA's lines right after it and the rest stays; notes made here for the
+  // picture alone go with it, so a picture put on and taken off gives the text back
+  var BG_LAYER = 'Background images', BG_NAME = 'Background (?:images|pictures)';   // written; read (the earlier name too)
+  var GLYPH = /Glyph:[ \t]*([^\r\n<]+?\.(?:png|svg))[ \t\r]*(?:\n|<|$)/i;
+  var NOTES0 = '<notes>\n<html xmlns="http://www.w3.org/1999/xhtml">\n<head>\n<title/>\n</head>\n<body>';
+  var NOTES1 = '</body>\n</html>\n</notes>';
+  function picClean(s) { return s.replace(/(^|>)[ \t]*Glyph:[^\r\n<]*(?:\r?\n|(?=<)|$)(?:[ \t]*(?:Z-Index|SemanticZoomLevelTransparency):[^\r\n<]*(?:\r?\n|(?=<)|$))*/gim, '$1'); }   // the Glyph line (also the first after <body>) and MINERVA's lines right after it; a Z-Index of the element's own, elsewhere, kept
+  function picOwner(t, id) {   // the model element whose notes hold a node's picture: its span
+    var A = alias(t, id);
+    if (A.kind === 'compartmentAlias') {
+      var c = compSpan(t, A.compartment);
+      if (!c) fail('No compartment ' + A.compartment + ' on the map.');
+      return c;
+    }
+    if (A.s.inc) refuse('A member of a complex takes no picture; its complex does.');
+    return A.s.sp;
   }
-  var api = { LOOK: LOOK, COMP: COMP, lineColour: lineColour, recolourLine: recolourLine, lineWidth: lineWidth, rewidthLine: rewidthLine, stoichiometry: stoichiometry, restoich: restoich, participants: participants, PROCESS: PROCESS, REDUCED: REDUCED, sbgn: sbgn, MODS: MODS, NEED: NEED, about: about, aliasInfo: aliasInfo, classColour: classColour, compartmentColour: compartmentColour, classColours: classColours, classSize: classSize, empty: empty, species: newSpecies, compartment: compartment, rename: rename, namePlace: namePlace, nameAt: nameAt, nameInfo: nameInfo, retype: retype, remove: remove, reaction: reaction, reduced: reduced,
-    reactant: reactant, product: product, modifier: modifier, reactionType: reactionType, reversible: reversible, modifierType: modifierType, removeLine: removeLine,
+  function notesIn(t, sp) {   // the element's own notes, before or after its annotation (not inside it): [start, end] in t, or null
+    var h = t.indexOf('>', sp[0]) + 1, an = span(t, '<annotation[\\s>]', h, sp[1]), n = t.indexOf('<notes>', h);
+    if (n >= 0 && an && n > an[0] && n < an[1]) n = t.indexOf('<notes>', an[1]);
+    return n >= 0 && n < sp[1] ? [n, t.indexOf('</notes>', n) + 8] : null;
+  }
+  function pictureOf(t, id) { var n = notesIn(t, picOwner(t, id)), m = n && GLYPH.exec(t.slice(n[0], n[1])); return m ? unesc(m[1]) : null; }
+  function picture(t, id, name) {   // name 'glyphs/x.png' put on (or in place of the one there), null taken off
+    var sp = picOwner(t, id), n = notesIn(t, sp), line = name ? 'Glyph: ' + py.escape(name) + '\n' : '';
+    if (name && !/^glyphs\/[^/]+\.png$/.test(name)) fail('A picture is named glyphs/<name>.png.');
+    if (!n) {
+      if (!name) return t;
+      if (t.slice(sp[1] - 2, sp[1]) === '/>' && t.indexOf('>', sp[0]) + 1 === sp[1]) {   // <compartment .../> with nothing inside
+        var tag = head(t, sp).slice(0, -2) + '>', nm = /^<(\w+)/.exec(tag)[1];
+        return put(t, sp[0], sp[1], tag + '\n' + NOTES0 + line + NOTES1 + '\n</' + nm + '>');
+      }
+      var h = eol(t, t.indexOf('>', sp[0]) + 1);
+      return put(t, h, h, NOTES0 + line + NOTES1 + '\n');
+    }
+    var seg = t.slice(n[0], n[1]), g = GLYPH.exec(seg);
+    if (g && name) {   // replaced: the name alone, its other lines kept
+      var a = n[0] + g.index + g[0].indexOf(g[1]), e = a + g[1].length;
+      // the line ends at a tag with words after it and no line break between (<p>Glyph: x.png</p><p>words</p>): the
+      // drawing reads the notes' text, where the name runs into the words and names no picture; a line end after the name
+      var joined = /^[ \t]*(?:<[^>]*>)+[^\s<]/.test(t.slice(e, n[1]));
+      if (unesc(g[1]) === name && !joined) return t;
+      return put(t, a, e, py.escape(name) + (joined ? '\n' : ''));
+    }
+    var b = /(<(?:\w+:)?body\b[^>]*?)(\/?)>/.exec(seg);
+    if (!name) {
+      if (!g) return t;
+      var s2 = picClean(seg), b2 = /(<(?:\w+:)?body\b[^>]*>)([\s\S]*?)(<\/(?:\w+:)?body>)/.exec(s2);
+      if (b2 && !b2[2]) s2 = s2.slice(0, b2.index) + b2[1].slice(0, -1) + '/>' + s2.slice(b2.index + b2[0].length);   // a body left empty written as CellDesigner writes one
+      var s2n = s2.replace(/\r\n/g, '\n');   // the file's own line ends (put() wrote CRLF in a CRLF file)
+      if (s2n === NOTES0 + NOTES1 || s2n === NOTES0.replace('<body>', '<body/>') + NOTES1.replace('</body>', '')) return cut(t, n);   // notes made for the picture alone
+      return put(t, n[0], n[1], s2);
+    }
+    if (b && b[2]) return put(t, n[0] + b.index, n[0] + b.index + b[0].length, b[1] + '>' + line + '</' + /^<([\w:]+)/.exec(b[1])[1] + '>');   // <body/>
+    if (b) { var at0 = n[0] + b.index + b[0].length, own = /^(?:[ \t]*(?:Z-Index|SemanticZoomLevelTransparency):[^\r\n<]*\r?\n)*/.exec(t.slice(at0))[0]; at0 += own.length; return put(t, at0, at0, line); }   // after MINERVA lines the element has of its own, so taking the picture off leaves them
+    return put(t, n[1] - 8, n[1] - 8, NOTES0.slice(8) + line + NOTES1.slice(0, -8));   // notes with no body: a body of its own after what is there
+  }
+  // backgrounds: the layer texts whose notes name a picture, in the file's order: [{ n, name, box, z }]; n counts every
+  // layer text of the file, so a background keeps its number while others are added after it; z its 'Z-Index:' (none:
+  // -Infinity), by which cdrender stacks them (bgStack)
+  function layerTexts(t) { return all(t, '<celldesigner:layerSpeciesAlias(?=[\\s>])', [0, t.length]); }
+  function backgrounds(t) {
+    return layerTexts(t).map(function (x, k) {
+      var seg = t.slice(x.sp[0], x.sp[1]), ln = /<celldesigner:layerNotes>([\s\S]*?)<\/celldesigner:layerNotes>/.exec(seg), m = ln && GLYPH.exec(ln[1]);
+      var b = /<celldesigner:bounds [^>]*>/.exec(seg);
+      var zi = m && /Z-Index:[ \t]*(-?\d+)/i.exec(ln[1]);
+      return m ? { n: k, name: unesc(m[1]), box: b ? ['x', 'y', 'w', 'h'].map(function (v) { return F(at(b[0], v)); }) : null, z: zi ? +zi[1] : -Infinity } : null;
+    }).filter(Boolean);
+  }
+  // backgrounds topmost first, as cdrender draws them (D.texts): the highest Z-Index on top (none lowest), of one Z-Index
+  // the first in the file
+  function bgStack(bs) { return bs.slice().sort(function (a, b) { return b.z - a.z || a.n - b.n; }); }
+  function bgText(t, n) { var x = layerTexts(t)[n]; if (!x || !backgrounds(t).some(function (g) { return g.n === n; })) fail('No background image ' + n + ' on the map.'); return x; }
+  // a background added: a text of the layer Background images (made visible when the map has none, as MINERVA hides a
+  // layer marked not visible and every picture on it; CellDesigner then shows the note's words in the text's box; a name of its own, so a reader's own layer, Background or any, is never written into or
+  // removed), its notes the picture under everything (Z-Index -1, as MINERVA's backgrounds), its box the given one.
+  // { text, n }
+  function background(t, name, box) {
+    if (!/^glyphs\/[^/]+\.png$/.test(name || '')) fail('A picture is named glyphs/<name>.png.');
+    var B = box.map(num), item = '<celldesigner:layerSpeciesAlias x="' + B[0] + '" y="' + B[1] + '">\n<celldesigner:layerNotes>\nGlyph: ' + py.escape(name) + '\nZ-Index: -1\n</celldesigner:layerNotes>\n' +
+      '<celldesigner:bounds x="' + B[0] + '" y="' + B[1] + '" w="' + B[2] + '" h="' + B[3] + '"/>\n<celldesigner:paint color="ff000000"/>\n<celldesigner:font size="11"/>\n</celldesigner:layerSpeciesAlias>';
+    return layerAdd(t, BG_LAYER, BG_NAME, item, true);
+  }
+  // a layer text put on the layer named by nameRe (made as name, visible, when the map has none): first in its list
+  // (drawn over the others of its Z-Index, as MINERVA stacks them) or last. { text, n }, n its number among all layer texts
+  function layerAdd(t, name, nameRe, item, first) {
+    var L = span(t, '<celldesigner:layer(?=\\s)[^>]*\\sname="' + nameRe + '"'), n = layerTexts(t).length;
+    if (L) {
+      var h = t.indexOf('>', L[0]) + 1, lt = span(t, '<' + CD + 'listOfTexts[\\s>/]', L[0], L[1]);
+      if (lt && t[lt[0] + t.slice(lt[0]).indexOf('>') - 1] !== '/') {
+        var at = first ? eol(t, lt[0] + t.slice(lt[0]).indexOf('>') + 1) : t.lastIndexOf('</celldesigner:listOfTexts>', lt[1]);
+        if (!first) { var ls = t.lastIndexOf('\n', at - 1) + 1; if (/^[ \t]*$/.test(t.slice(ls, at))) at = ls; }   // before the closing tag's indent, so a cut gives the text back
+        n = layerTexts(t).filter(function (x) { return x.sp[0] < at; }).length;
+        return { text: put(t, at, at, item + '\n'), n: n };
+      }
+      n = layerTexts(t).filter(function (x) { return x.sp[0] < L[1]; }).length;
+      if (t[h - 2] === '/') return { text: put(t, L[0], L[1], head(t, L).slice(0, -2) + '>\n<celldesigner:listOfTexts>\n' + item + '\n</celldesigner:listOfTexts>\n</celldesigner:layer>'), n: n };   // <layer .../>
+      return { text: add(t, CD + 'listOfTexts', item, L[0], L[1], eol(t, h)), n: n };
+    }
+    var ids_ = ids(t, '<celldesigner:layer(?=\\s)').map(Number).filter(isFinite), lid = (ids_.length ? Math.max.apply(null, ids_) : 0) + 1;
+    var layer = '<celldesigner:layer id="' + lid + '" name="' + name + '" locked="false" visible="true">\n<celldesigner:listOfTexts>\n' + item + '\n</celldesigner:listOfTexts>\n</celldesigner:layer>';
+    var bd = t.indexOf('<celldesigner:listOfBlockDiagrams'), e = extEnd(t);
+    return { text: add(t, CD + 'listOfLayers', layer, 0, t.length, bd >= 0 ? bd : e), n: n };
+  }
+  // a background changed: o.name its picture, o.box its box (the layer text's x and y with it)
+  function backgroundSet(t, n, o) {
+    var x = bgText(t, n), seg = t.slice(x.sp[0], x.sp[1]);
+    if (o.name) {
+      if (!/^glyphs\/[^/]+\.png$/.test(o.name)) fail('A picture is named glyphs/<name>.png.');
+      var g = GLYPH.exec(seg.slice(seg.indexOf('<celldesigner:layerNotes>'))), a = x.sp[0] + seg.indexOf('<celldesigner:layerNotes>') + g.index + g[0].indexOf(g[1]);
+      if (unesc(g[1]) !== o.name) { t = put(t, a, a + g[1].length, py.escape(o.name)); x = layerTexts(t)[n]; seg = t.slice(x.sp[0], x.sp[1]); }
+    }
+    if (o.box) {
+      var B = o.box.map(num), bm = /<celldesigner:bounds [^>]*>/.exec(seg);
+      if (bm) t = attrs(t, x.sp[0] + bm.index, [['x', B[0]], ['y', B[1]], ['w', B[2]], ['h', B[3]]]);
+      if (at(head(t, x.sp), 'x') != null) t = attrs(t, x.sp[0], [['x', B[0]], ['y', B[1]]]);   // the tag's own place only where the file writes one (a MINERVA export gives only the bounds)
+    }
+    return t;
+  }
+  // a background taken off; the layer Background images left with no text goes too, and the list of layers then as the file
+  // writes it empty, so a background added and removed gives the text back
+  function backgroundRemove(t, n) { return layerCut(t, bgText(t, n), BG_NAME); }
+  // a layer text taken out; the layer named by nameRe left with no text goes too, and the list of layers then as the file
+  // writes it empty
+  function layerCut(t, x, nameRe) {
+    var L0 = span(t, '<celldesigner:layer(?=\\s)[^>]*\\sname="' + nameRe + '"');
+    t = cut(t, x.sp);
+    if (L0 && L0[0] < x.sp[0] && L0[1] > x.sp[1]) {
+      var L = span(t, '<celldesigner:layer(?=\\s)[^>]*\\sname="' + nameRe + '"'), inner = t.slice(t.indexOf('>', L[0]) + 1, L[1] - '</celldesigner:layer>'.length);
+      if (/^\s*<celldesigner:listOfTexts>\s*<\/celldesigner:listOfTexts>\s*$/.test(inner)) { var c0 = cut(t, L); t = /<celldesigner:listOfLayers><\/celldesigner:listOfLayers>/.test(c0) ? c0 : drop(t, L, [CD + 'listOfLayers']); }   // a list written open with nothing in it stays so
+    }
+    return t;
+  }
+  // ---- free texts (book/free-text.md) ----
+  // A free text is a layer text whose notes name no picture: its words the notes' lines except MINERVA's own
+  // (BackgroundColor, BorderColor, Z-Index, Glyph, SemanticZoomLevelTransparency, with : or =), its box, its paint (the
+  // words' colour, AARRGGBB) and its font size. CellDesigner draws the words from the box's top left, wrapped to its
+  // width, the lines that do not fit its height hidden, and a thin black outline it cannot leave out; MINERVA reads its
+  // two colour lines, so a new text is written with both clear and shows as words alone there, as in the editor.
+  // New texts go last on the layer Free text (made visible with the first, as backgrounds' layer)
+  var FT_LAYER = 'Free text', FT_KEY = cdr.FT_KEY;
+  var FT_CLEAR = ['BackgroundColor:#ffffff00', 'BorderColor:#ffffff00'];
+  function ftLines(body) {   // a layerNotes' text -> { words, keys }: the words' lines (the blank ones at either end left out), MINERVA's lines
+    var ls = unesc(body).replace(/\r\n?/g, '\n').split('\n'), words = [], keys = [];
+    ls.forEach(function (l) { (FT_KEY.test(l) ? keys : words).push(l); });
+    while (words.length && !words[0].trim()) words.shift();
+    while (words.length && !words[words.length - 1].trim()) words.pop();
+    var first = ls.filter(function (l) { return l.trim(); })[0];
+    return { words: words, keys: keys.map(function (l) { return l.trim(); }), keysFirst: !!first && FT_KEY.test(first) };
+  }
+  // [{ n, words, keys, box, size, paint, shown }] in the file's order; n counts every layer text, as backgrounds' n;
+  // words the lines joined by '\n'; shown false on a layer marked not visible
+  function freeTexts(t) {
+    var layers = all(t, '<celldesigner:layer(?=\\s)', [0, t.length]);
+    return layerTexts(t).map(function (x, k) {
+      var seg = t.slice(x.sp[0], x.sp[1]), ln = /<celldesigner:layerNotes>([\s\S]*?)<\/celldesigner:layerNotes>/.exec(seg);
+      if (ln && GLYPH.exec(ln[1])) return null;
+      var b = /<celldesigner:bounds [^>]*>/.exec(seg), fo = /<celldesigner:font [^>]*>/.exec(seg), pa = /<celldesigner:paint [^>]*>/.exec(seg), L = ftLines(ln ? ln[1] : '');
+      var ly = layers.filter(function (y) { return y.sp[0] < x.sp[0] && y.sp[1] > x.sp[1]; })[0];
+      return { n: k, words: L.words.join('\n'), keys: L.keys, box: b ? ['x', 'y', 'w', 'h'].map(function (v) { return F(at(b[0], v)); }) : null,
+        size: fo && at(fo[0], 'size') ? F(at(fo[0], 'size')) : 11, paint: pa && /^[0-9a-fA-F]{8}$/.test(at(pa[0], 'color') || '') ? at(pa[0], 'color').toLowerCase() : 'ff000000',
+        shown: !(ly && at(ly.tag, 'visible') === 'false') };
+    }).filter(Boolean);
+  }
+  function ftText(t, n) { var x = layerTexts(t)[n]; if (!x || !freeTexts(t).some(function (g) { return g.n === n; })) fail('No free text ' + n + ' on the map.'); return x; }
+  // the notes written: the words, MINERVA's lines after them, or before them where the file had them first
+  function ftNotes(words, keys, keysFirst) {
+    var w = py.escape(words.replace(/\r\n?/g, '\n')) + '\n', k = keys.length ? keys.join('\n') + '\n' : '';
+    return '\n' + (keysFirst ? k + w : w + k);
+  }
+  // a text added: o.words, o.box [x, y, w, h], o.size, o.paint (AARRGGBB, black when none). { text, n }
+  function ftPaint(p) { if (p && !/^[0-9a-fA-F]{8}$/.test(p)) fail('A colour is written AARRGGBB.'); return p && p.toLowerCase(); }
+  function freeText(t, o) {
+    if (!String(o.words || '').trim()) fail('A free text needs words.');
+    var paint = ftPaint(o.paint), B = o.box.map(num), item = '<celldesigner:layerSpeciesAlias x="' + B[0] + '" y="' + B[1] + '">\n<celldesigner:layerNotes>' + ftNotes(o.words, FT_CLEAR) + '</celldesigner:layerNotes>\n' +
+      '<celldesigner:bounds x="' + B[0] + '" y="' + B[1] + '" w="' + B[2] + '" h="' + B[3] + '"/>\n<celldesigner:paint color="' + (paint || 'ff000000') + '"/>\n<celldesigner:font size="' + num(o.size || 11) + '"/>\n</celldesigner:layerSpeciesAlias>';
+    return layerAdd(t, FT_LAYER, FT_LAYER, item, false);
+  }
+  // a text changed: o.words (MINERVA's lines kept, before or after them as the file had them), o.box (the layer text's x and y with it), o.size, o.paint
+  function freeTextSet(t, n, o) {
+    var x = ftText(t, n), seg = t.slice(x.sp[0], x.sp[1]);
+    if (o.words != null) {
+      if (!String(o.words).trim()) fail('A free text needs words.');
+      var ln = /(<celldesigner:layerNotes>)([\s\S]*?)<\/celldesigner:layerNotes>/.exec(seg);
+      if (!ln) {   // no notes, or written empty as <celldesigner:layerNotes/>: written whole after the opening tag
+        var e0 = /<celldesigner:layerNotes\s*\/>/.exec(seg), w0 = '<celldesigner:layerNotes>' + ftNotes(o.words, []) + '</celldesigner:layerNotes>';
+        if (e0) t = put(t, x.sp[0] + e0.index, x.sp[0] + e0.index + e0[0].length, w0);
+        else { var h0 = eol(t, x.sp[0] + seg.indexOf('>') + 1); t = put(t, h0, h0, w0 + '\n'); }
+      } else {
+        var L = ftLines(ln[2]);
+        if (L.words.join('\n') !== o.words) { var a = x.sp[0] + ln.index + ln[1].length; t = put(t, a, a + ln[2].length, ftNotes(o.words, L.keys, L.keysFirst)); }
+      }
+      x = layerTexts(t)[n]; seg = t.slice(x.sp[0], x.sp[1]);
+    }
+    if (o.box) {
+      var B = o.box.map(num), bm = /<celldesigner:bounds [^>]*>/.exec(seg);
+      if (bm) t = attrs(t, x.sp[0] + bm.index, [['x', B[0]], ['y', B[1]], ['w', B[2]], ['h', B[3]]]);
+      if (at(head(t, x.sp), 'x') != null) t = attrs(t, x.sp[0], [['x', B[0]], ['y', B[1]]]);   // the tag's own place only where the file writes one (a MINERVA export gives only the bounds)
+      x = layerTexts(t)[n]; seg = t.slice(x.sp[0], x.sp[1]);
+    }
+    if (o.size != null) { var fm = /<celldesigner:font [^>]*>/.exec(seg); if (fm) { t = attrs(t, x.sp[0] + fm.index, [['size', num(o.size)]]); x = layerTexts(t)[n]; seg = t.slice(x.sp[0], x.sp[1]); } }
+    if (o.paint) { var pm = /<celldesigner:paint [^>]*>/.exec(seg); if (pm) t = attrs(t, x.sp[0] + pm.index, [['color', ftPaint(o.paint)]]); }
+    return t;
+  }
+  function freeTextRemove(t, n) { return layerCut(t, ftText(t, n), FT_LAYER); }
+  // the box that holds the words in CellDesigner (4.4.2 on a Mac, its PDF exports of free-text-check-v08 and earlier):
+  // each character's advance a whole unit at the size, CellDesigner's font's widths (FT_EM, thousandths of the size,
+  // from free-text-widths-v09's PDF, each character six times at size 60; others, $ % J j among them, Helvetica's
+  // 1.15 times), the widest line plus room so CellDesigner keeps it on one line (it wraps at about
+  // the box's width less 2 to 3, and a size's own rounding moves a line by up to 5 units either way) and its outline
+  // sits about evenly round the words; the height one line short of
+  // showing MINERVA's lines in CellDesigner. [w, h]
+  var FT_EM = { ' ': 316, '!': 317, '"': 367, '#': 633, "'": 233, '(': 333, ')': 333, '*': 483, '+': 800, ',': 317,
+    '-': 583, '.': 317, '/': 517, '0': 633, '1': 633, '2': 633, '3': 633, '4': 633, '5': 633, '6': 633, '7': 633,
+    '8': 633, '9': 633, ':': 317, ';': 317, '=': 800, '?': 417, '@': 867, A: 683, B: 583, C: 700, D: 750, E: 550,
+    F: 533, G: 717, H: 733, I: 283, K: 650, L: 533, M: 867, N: 733, O: 783, P: 550, Q: 783, R: 633, S: 533, T: 633,
+    U: 700, V: 650, W: 850, X: 633, Y: 617, Z: 600, '[': 333, '\\': 517, ']': 333, '^': 633, _: 500, '`': 617,
+    a: 550, b: 633, c: 517, d: 633, e: 550, f: 367, g: 617, h: 617, i: 283, k: 583, l: 283, m: 933, n: 617, o: 617,
+    p: 633, q: 633, r: 417, s: 517, t: 367, u: 617, v: 517, w: 767, x: 617, y: 517, z: 567, '{': 333, '|': 367,
+    '}': 333, '~': 633, '°': 433, '±': 800, '²': 417, '³': 417, 'µ': 633, '·': 317, '¹': 417, '×': 800, 'ß': 600,
+    'à': 550, 'ä': 550, 'å': 550, 'æ': 850, 'ç': 517, 'è': 550, 'é': 550, 'ñ': 617, 'ö': 617, '÷': 800, 'ø': 617,
+    'ü': 617, 'Γ': 517, 'Δ': 700, 'Θ': 783, 'Λ': 650, 'Ξ': 617, 'Π': 733, 'Σ': 600, 'Φ': 700, 'Ψ': 717, 'Ω': 800,
+    'α': 700, 'β': 600, 'γ': 567, 'δ': 583, 'ε': 467, 'ζ': 633, 'η': 617, 'θ': 617, 'ι': 367, 'κ': 550, 'λ': 583,
+    'μ': 633, 'ν': 550, 'ξ': 583, 'ο': 617, 'π': 783, 'ρ': 617, 'σ': 683, 'τ': 533, 'υ': 600, 'φ': 817, 'χ': 550,
+    'ψ': 783, 'ω': 900, '–': 500, '—': 1000, '‘': 317, '’': 317, '“': 400, '”': 400, '•': 567, '…': 1000, '⁺': 417,
+    '⁻': 417, '₂': 417, '₃': 417, '₄': 417, '←': 1000, '↑': 650, '→': 1000, '↓': 650, '↔': 917 };
+  function ftEm(ch) { if (FT_EM[ch] != null) return FT_EM[ch]; var c = ch.codePointAt(0); return (c >= 32 && c < 127 ? FT_HELV[c - 32] : 556) * 1.15; }
+  var FT_HELV = [278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278, 556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 278, 278, 584, 584, 584, 556,
+    1015, 667, 667, 722, 722, 667, 611, 778, 722, 278, 500, 667, 556, 833, 722, 778, 667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 278, 278, 278, 469, 556,
+    333, 556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500, 222, 833, 556, 556, 556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584];
+  function ftWidth(line, size) { var w = 0; line.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]|[\s\S]/g, function (ch) { w += Math.round(ftEm(ch) * size / 1000); }); return w; }
+  function freeTextFit(words, size) {
+    var ls = String(words).replace(/\r\n?/g, '\n').split('\n'), w = Math.max.apply(null, ls.map(function (l) { return ftWidth(l, size); }));
+    return [Math.ceil(w + 7 + 0.15 * size), Math.ceil(ls.length * 1.15 * size + 0.35 * size + 2)];
+  }
+  // ---- an item's own links, in its RDF as CellDesigner writes it: a reaction's references (PubMed, DOI), the
+  // identifiers of a species, a complex's member or a compartment (UniProt, HGNC, ChEBI, GO, MeSH) ----
+  // refs(t, rid) -> [{ q, link, key }]: every link of the reaction's own RDF description in the file's order, q its
+  // qualifier as written (bqbiol:isDescribedBy, bqmodel:isDescribedBy, bqbiol:is, ...), link the rdf:resource, key the
+  // link as db:id decoded (pubmed:19461003, doi:10.1038/nature08124, chebi:CHEBI:15346; an identifiers.org link too),
+  // null for any other.
+  // setRefs(t, rid, add, del) -> t with the links whose key is in del taken out of the reaction's bqbiol:isDescribedBy
+  // bags (whatever their encoding; a qualifier left empty goes, the RDF with it when nothing else is left in it) and the
+  // keys of add written at the end of its first bqbiol:isDescribedBy bag (urn:miriam:pubmed:N, urn:miriam:doi: with the
+  // DOI encoded as CellDesigner does, its slash %2F), made where missing as CellDesigner 4.4.2 saves one (one bag per
+  // qualifier, flush left, its RDF header after celldesigner:extension). A DOI's key compares without case. A link
+  // under another qualifier is never touched; the rest byte for byte.
+  // idsOf(t, alias) -> { cls, links }: the same for the item an alias stands for (its species, a complex's member's own,
+  // or its compartment; cls its class, COMPARTMENT for one); setIds(t, alias, add, del) as setRefs under bqbiol:is,
+  // written with CellDesigner's namespaces (urn:miriam:uniprot:Q15831, urn:miriam:hgnc:11389,
+  // urn:miriam:obo.chebi:CHEBI%3A15346, urn:miriam:obo.go:GO%3A0016573, urn:miriam:mesh:D012345). A complex's member
+  // keeps its RDF in its celldesigner:notes, as CellDesigner does, the notes made where missing and taken out again when
+  // nothing else is left in them.
+  var RDF_HEAD = '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:vCard="http://www.w3.org/2001/vcard-rdf/3.0#" xmlns:bqbiol="http://biomodels.net/biology-qualifiers/" xmlns:bqmodel="http://biomodels.net/model-qualifiers/">';
+  // a member's notes as CellDesigner 4.4.2 saves them: a tag a line, the RDF's namespaces in alphabetical order
+  var NOTES_A = '<celldesigner:notes>\n<html xmlns="http://www.w3.org/1999/xhtml">\n<head>\n<title/>\n</head>\n<body>\n', NOTES_B = '</body>\n</html>\n</celldesigner:notes>';
+  var RDF_HEAD_NOTES = '<rdf:RDF xmlns:bqbiol="http://biomodels.net/biology-qualifiers/" xmlns:bqmodel="http://biomodels.net/model-qualifiers/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:vCard="http://www.w3.org/2001/vcard-rdf/3.0#">';
+  function ownRdf(t, sp, inc) {   // an item's span, its annotation's (a reaction's before its lists; a complex's member's: its notes) and its RDF description's, each null where missing
+    var lists = inc ? -1 : t.slice(sp[0], sp[1]).search(/<listOf/), an = span(t, inc ? '<celldesigner:notes[\\s>]' : '<annotation[\\s>]', sp[0], lists < 0 ? sp[1] : sp[0] + lists);
+    if (an && lists >= 0 && an[1] > sp[0] + lists) an = null;
+    var rdf = an && span(t, '<rdf:RDF[\\s>]', an[0], an[1]);
+    return { rs: sp, inc: inc, an: an, rdf: rdf, d: rdf && span(t, '<rdf:Description[\\s>]', rdf[0], rdf[1]) };
+  }
+  function rxRdf(t, rid) { return ownRdf(t, rspan(t, rid), false); }
+  function itemRdf(t, id) {   // the item an alias stands for: its species (a complex's member: its own), or its compartment
+    var A = alias(t, id);
+    if (A.species) return ownRdf(t, A.s.sp, A.s.inc);
+    var C = A.compartment && compSpan(t, A.compartment);
+    if (!C) fail('No compartment of ' + id + ' on the map.');
+    return ownRdf(t, C, false);
+  }
+  var ID_NS = { uniprot: 'uniprot', hgnc: 'hgnc', 'hgnc.symbol': 'hgnc.symbol', chebi: 'obo.chebi', go: 'obo.go', mesh: 'mesh' };
+  function refKey(link) {   // db:id, CellDesigner's obo. namespaces as identifiers.org names them, ChEBI's and GO's prefix kept in the id, HGNC's not
+    var m = /^urn:miriam:([\w.]+):(.+)$/.exec(link) || /^https?:\/\/identifiers\.org\/(?:([\w.]+)\/|([\w.]+):)(.+)$/i.exec(link);
+    if (!m) return null;
+    var db = (m.length > 3 ? m[1] || m[2] : m[1]).toLowerCase(), v = m.length > 3 ? m[3] : m[2];
+    try { v = decodeURIComponent(v); } catch (e) {}
+    db = db.replace(/^obo\.(chebi|go)$/, '$1');
+    if (db === 'chebi' || db === 'go') v = db.toUpperCase() + ':' + v.replace(/^(chebi|go):/i, '');
+    else if (db === 'hgnc') v = v.replace(/^hgnc:/i, '');
+    else if (db === 'uniprot' || db === 'mesh') v = v.toUpperCase();
+    return db + ':' + v;
+  }
+  function sameKey(a, b) { return a === b || (/^doi:/.test(a) && a.toLowerCase() === String(b).toLowerCase()); }
+  function linksOf(t, R) {
+    var out = [];
+    if (!R.d) return out;
+    var body = t.slice(R.d[0], R.d[1]), re = /<((bqbiol|bqmodel):\w+)[\s>][\s\S]*?<\/\1>/g, m;
+    while ((m = re.exec(body))) {
+      var li = /<rdf:li\s[^>]*rdf:resource="([^"]*)"/g, x;
+      while ((x = li.exec(m[0]))) { var link = x[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&'); out.push({ q: m[1], link: link, key: refKey(link) }); }
+    }
+    return out;
+  }
+  function refs(t, rid) { return linksOf(t, rxRdf(t, rid)); }
+  function idsOf(t, id) { var A = alias(t, id); return { cls: A.species ? A.cls : 'COMPARTMENT', links: linksOf(t, itemRdf(t, id)) }; }
+  function refUrn(k) { var c = k.indexOf(':'), db = k.slice(0, c), v = k.slice(c + 1); return 'urn:miriam:' + db + ':' + (db === 'doi' ? encodeURIComponent(v) : v); }
+  function idUrn(k) { var c = k.indexOf(':'), db = k.slice(0, c); if (!ID_NS[db]) fail('No identifier ' + k + '.'); return 'urn:miriam:' + ID_NS[db] + ':' + k.slice(c + 1).replace(/:/g, '%3A'); }
+  function setRefs(t, rid, add, del) { return setLinks(t, function (t) { return rxRdf(t, rid); }, 'bqbiol:isDescribedBy', add, del, refUrn); }
+  function setIds(t, id, add, del) {   // a family's members under bqbiol:hasVersion: a new one goes with them; del from either
+    var loc = function (t) { return itemRdf(t, id); }, hv = linksOf(t, loc(t)).some(function (r) { return r.q === 'bqbiol:hasVersion' && r.key; });
+    t = setLinks(t, loc, 'bqbiol:is', hv ? [] : add, del, idUrn);
+    return setLinks(t, loc, 'bqbiol:hasVersion', hv ? add : [], del, idUrn);
+  }
+  function setLinks(t, loc, qual, add, del, urnOf) {   // loc(t): where the item's RDF is (ownRdf), found again after each change
+    var own = linksOf(t, loc(t)).filter(function (r) { return r.q === qual && r.key; }), open = '<' + qual + '[\\s>]';
+    var gone = own.filter(function (r) { return (del || []).some(function (k) { return sameKey(k, r.key); }); });
+    add = (add || []).filter(function (k, j, a) { return a.findIndex(function (x) { return sameKey(x, k); }) === j && !own.some(function (r) { return sameKey(r.key, k) && gone.indexOf(r) < 0; }); });
+    if (!add.length && !gone.length) return t;
+    var esc = function (u) { return u.replace(/&/g, '&amp;').replace(/"/g, '&quot;'); };
+    gone.forEach(function (r) {   // each removed link's rdf:li cut; a qualifier holding only it out, the RDF with it when nothing else is in it
+      var R = loc(t), quals = all(t, open, R.d);
+      for (var k = 0; k < quals.length; k++) {
+        var lis = all(t, '<rdf:li\\s[^>]*rdf:resource="' + q(esc(r.link)) + '"', quals[k].sp);
+        if (!lis.length) continue;
+        if (all(t, '<rdf:li[\\s>/]', quals[k].sp).length > 1) { t = cut(t, lis[0].sp); return; }
+        var inner = t.slice(R.d[0] + head(t, R.d).length, quals[k].sp[0]) + t.slice(quals[k].sp[1], t.lastIndexOf('</rdf:Description>', R.d[1]));
+        var top = !/</.test(inner) && all(t, '<rdf:Description[\\s>]', R.rdf).length === 1 ? R.rdf : quals[k].sp;
+        t = cut(t, top);
+        var R2 = loc(t);   // a complex's member's notes made here for it, nothing else left in them: out again
+        if (top === R.rdf && R2.inc && R2.an && t.slice(R2.an[0], R2.an[1]).replace(/\r\n/g, '\n') === NOTES_A + NOTES_B) { var nb = t.slice(R2.an[0] - 2, R2.an[0]) === '\r\n' ? 2 : t[R2.an[0] - 1] === '\n' ? 1 : 0; t = put(t, R2.an[0] - nb, R2.an[1], ''); }
+        else if (top === R.rdf && R2.inc && R2.an) { var eb = t.indexOf('<body></body>', R2.an[0]); if (eb >= 0 && eb < R2.an[1]) t = put(t, eb, eb + 13, '<body/>'); }   // an empty body written short again
+        return;
+      }
+    });
+    if (!add.length) return t;
+    var lines = add.map(function (k) { return '<rdf:li rdf:resource="' + esc(urnOf(k)) + '"/>\n'; }).join('');
+    var R = loc(t), bag = R.d && all(t, open, R.d).map(function (x) { return span(t, '<rdf:Bag[\\s>]', x.sp[0], x.sp[1]); }).filter(Boolean)[0];
+    if (bag) {
+      var e = t.lastIndexOf('</rdf:Bag>', bag[1]), alone = /(^|\n)[ \t]*$/.test(t.slice(Math.max(0, e - 200), e));
+      return put(t, e, e, alone ? lines : '\n' + lines);
+    }
+    var block = '<' + qual + '>\n<rdf:Bag>\n' + lines + '</rdf:Bag>\n</' + qual + '>\n';
+    if (R.d) {   // a description of the item: the qualifier after its last one (bqbiol declared on the RDF, else on the element)
+      var decl = /xmlns:bqbiol=/.test(head(t, R.rdf)) || /xmlns:bqbiol=/.test(head(t, R.d)) ? '' : ' xmlns:bqbiol="http://biomodels.net/biology-qualifiers/"';
+      var end = t.lastIndexOf('</rdf:Description>', R.d[1]);
+      return put(t, end, end, block.replace('<' + qual + '>', '<' + qual + decl + '>'));
+    }
+    var h = head(t, R.rs), meta = at(h, 'metaid') || at(h, 'id'), desc = '<rdf:Description rdf:about="#' + meta + '">\n' + block + '</rdf:Description>\n';
+    if (R.rdf) { var re0 = t.lastIndexOf('</rdf:RDF>', R.rdf[1]); return put(t, re0, re0, desc); }
+    var rdf = (R.inc ? RDF_HEAD_NOTES : RDF_HEAD) + '\n' + desc + '</rdf:RDF>\n';
+    if (/\/>$/.test(h)) refuse('This item cannot hold identifiers in the file.');
+    var hi = R.rs[0] + h.length;
+    if (R.inc) {   // a complex's member: in its notes' body, the notes made where missing (as CellDesigner writes them, right after the member's tag)
+      if (!R.an) return put(t, hi, hi, '\n' + NOTES_A + rdf + NOTES_B);
+      var be = t.lastIndexOf('</body>', R.an[1]), bs = t.indexOf('<body/>', R.an[0]);
+      if (be < R.an[0] && bs >= 0 && bs < R.an[1]) return put(t, bs, bs + 7, '<body>' + rdf + '</body>');   // an empty body written short
+      if (be < R.an[0]) be = t.lastIndexOf('</celldesigner:notes>', R.an[1]);
+      return put(t, be, be, rdf);
+    }
+    if (R.an) { var ae = t.lastIndexOf('</annotation>', R.an[1]); return put(t, ae, ae, rdf); }
+    return put(t, hi, eol(t, hi), '\n<annotation>\n' + rdf + '</annotation>\n');
+  }
+  function aliasInfo(t, id) {
+    var A = alias(t, id), C = A.kind === 'compartmentAlias' ? compSpan(t, A.compartment) : null;
+    var sp = A.s ? t.slice(A.s.sp[0], A.s.sp[1]) : '', hd = /<celldesigner:homodimer>(\d+)</.exec(sp);
+    var P = A.cls === 'PROTEIN' && A.s.ref ? reference(t, A.s.ref) : null, pt = P ? [null, at(head(t, P), 'type')] : null;   // its protein's type, read for a protein only
+    return { kind: A.kind, cls: A.cls || null, ptype: pt ? pt[1] : null, id: A.species || A.compartment, name: A.s ? A.s.name : C ? at(head(t, C), 'name') : null, complex: A.complex, box: A.box, homodimer: hd ? +hd[1] : 1,
+      port: A.cls ? cdr.portClass(A.cls, pt ? pt[1] : null) : null };   // the class whose 16 places its lines take (cdrender portClass)
+  }
+  // ---- Replace with SBGN glyphs: CellDesigner's own kinds written as what SBGN has ----
+  //   sbgnKinds(t) -> { text, changed }: a receptor, an ion channel and a truncated protein a generic protein (its
+  //   protein's type GENERIC; name, residues and their states kept); an ion a simple molecule, its box first set to its
+  //   circle's square (cdrender ionBox), so nothing moves on the screen; a drug a simple molecule or unknown by its
+  //   identifiers (below); identifiers kept; the bend points of lines at a receptor kept where they are drawn (keptBends);
+  //   changed: how many classes and types were written (0: none, the text as it was)
+  var ONLY_CLASS = /<celldesigner:class>(ION|DRUG)<\/celldesigner:class>/g, ONLY_TYPE = /(<celldesigner:protein(?=\s)[^>]*\stype=")(RECEPTOR|ION_CHANNEL|TRUNCATED)(")/g;
+  function cdOnlyKinds(t) { return (t.match(ONLY_CLASS) || []).length + (t.match(ONLY_TYPE) || []).length; }
+  function sbgnKinds(t) {
+    var n = cdOnlyKinds(t);
+    if (!n) return { text: t, changed: 0 };
+    ids(t, '<celldesigner:(?:speciesAlias|complexSpeciesAlias)(?=\\s)').forEach(function (id) {
+      var A = alias(t, id);
+      if (A.cls !== 'ION' || !A.box) return;
+      var b = A.box, q = cdr.ionBox(b);
+      if (q[2] === b[2] && q[3] === b[3]) return;
+      t = bounds(t, id, q);
+      var B = alias(t, id), ip = span(t, '<celldesigner:innerPosition ', B.sp[0], B.sp[1]);   // its offset in its compartment or complex, by as much
+      if (ip) { var tg = head(t, ip); t = attrs(t, ip[0], [['x', num(F(at(tg, 'x')) + q[0] - b[0])], ['y', num(F(at(tg, 'y')) + q[1] - b[1])]]); }
+    });
+    // a drug: a simple molecule when the species names a compound database's identifier (its notes left out), else
+    // unknown; an unknown left white would not show (CellDesigner draws it with no outline), so it takes unknown's grey
+    var unknown = {};
+    t = t.replace(/<(species|celldesigner:species)(?=\s)[^>]*>[\s\S]*?<\/\1>/g, function (x, tag) {
+      if (x.indexOf('<celldesigner:class>DRUG<') < 0) return x;
+      // its identifiers wherever CellDesigner keeps them (a complex's member: inside its celldesigner:notes), read from
+      // attribute values only, the notes' text left out: the converter's drug_kind reads them the same way
+      var bare = x.replace(/<notes>[\s\S]*?<\/notes>|<celldesigner:notes>[\s\S]*?<\/celldesigner:notes>/g, '') + (x.match(/<rdf:RDF[\s\S]*?<\/rdf:RDF>/g) || []).join('');
+      if ((bare.match(/="[^"]*"/g) || []).some(function (v) { return COMPOUND.test(v); })) return x.replace(/<celldesigner:class>DRUG</g, '<celldesigner:class>SIMPLE_MOLECULE<');
+      unknown[at(x.slice(0, x.indexOf('>') + 1), 'id')] = 1;
+      return x.replace(/<celldesigner:class>DRUG</g, '<celldesigner:class>UNKNOWN<');
+    });
+    ids(t, '<celldesigner:(?:speciesAlias|complexSpeciesAlias)(?=\\s)').forEach(function (id) {
+      var B = alias(t, id); if (!unknown[B.species]) return;
+      var u = span(t, '<celldesigner:usualView>', B.sp[0], B.sp[1]), pt = u && span(t, '<celldesigner:paint ', u[0], u[1]);
+      if (pt && /^ffffffff$/i.test(at(head(t, pt), 'color'))) t = attrs(t, pt[0], [['color', LOOK.UNKNOWN[2]]]);
+    });
+    // a receptor's lines end on its outline, a protein's on its box: the bend points, kept in the frame of a line's two
+    // ends, are written again in the new frame, so none moves (keptBends)
+    var bent = /<celldesigner:protein(?=\s)[^>]*\stype="RECEPTOR"/.test(t) && /<celldesigner:editPoints[\s>]|\seditPoints="/.test(t);
+    var before = bent ? ed.graphml(t, null, { DOMParser: DP }) : null, t0 = t;
+    t = t.replace(ONLY_CLASS, '<celldesigner:class>SIMPLE_MOLECULE</celldesigner:class>').replace(ONLY_TYPE, '$1GENERIC$3');
+    if (before) t = keptArms(keptBends(t, before), t0);
+    return { text: t, changed: n };
+  }
+  // the bend points of a branched reaction's arms (an association, a dissociation, a truncation: lines cd_edit's GraphML
+  // does not carry, so keptBends leaves them) where cdrender draws them in t0: each arm's points, kept in the frame of the
+  // point the arms meet and the arm's end, written again in the frame of its new end, so none moves
+  var BRANCHED = ['HETERODIMER_ASSOCIATION', 'DISSOCIATION', 'TRUNCATION'];
+  function keptArms(t, t0) {
+    var o = { DOMParser: DP }, D0 = new cdr.Drawing(t0, o), D1 = new cdr.Drawing(t, o), E = [];
+    var rxs = function (D) { var m = {}; X.findall(D.model, 's:listOfReactions/s:reaction').forEach(function (rx) { m[X.get(rx, 'id') || X.get(rx, 'metaid')] = rx; }); return m; };
+    var R0 = rxs(D0), R1 = rxs(D1), near = function (a, b) { return Math.abs(a[0] - b[0]) < 1e-9 && Math.abs(a[1] - b[1]) < 1e-9; };
+    var ends = function (x) { return X.findall(x, 'cd:baseReactants/cd:baseReactant').concat(X.findall(x, 'cd:baseProducts/cd:baseProduct')); };
+    Object.keys(R1).forEach(function (rid) {
+      var x1 = X.find(R1[rid], 's:annotation/cd:extension'), x0 = R0[rid] && X.find(R0[rid], 's:annotation/cd:extension');
+      if (!x1 || !x0 || BRANCHED.indexOf(X.text(X.find(x1, 'cd:reactionType'))) < 0) return;
+      var e1 = ends(x1), e0 = ends(x0), ep = X.find(x1, 'cd:editPoints');
+      if (e1.length !== 3 || e0.length !== 3 || !ep || X.get(ep, 'num0') == null) return;
+      var pts = cdr.editPoints(X.text(ep) || ''), ab = pts.length ? pts[pts.length - 1] : [0.5, 0.5];
+      var J = function (D, es) { var C = es.map(function (e) { return D.centre(X.get(e, 'alias')); }); return [C[0][0] + ab[0] * (C[1][0] - C[0][0]) + ab[1] * (C[2][0] - C[0][0]), C[0][1] + ab[0] * (C[1][1] - C[0][1]) + ab[1] * (C[2][1] - C[0][1])]; };
+      var J0 = J(D0, e0), J1 = J(D1, e1), n = [0, 1, 2].map(function (k) { return py.I(X.get(ep, 'num' + k) || 0); }), toks = (X.text(ep) || '').split(/\s+/).filter(function (v) { return v; }), at = 0, moved = false;
+      if (toks.length !== pts.length) return;
+      e1.forEach(function (e, k) {
+        var A0 = D0.end(e0[k], X.get(e0[k], 'alias'))[0], A1 = D1.end(e, X.get(e, 'alias'))[0];
+        if (!(near(A0, A1) && near(J0, J1))) for (var i = at; i < at + n[k] && i < toks.length - 1; i++) {
+          var p = cdr.toFrame(J1, A1, cdr.fromFrame(J0, A0, pts[i]));
+          toks[i] = repr(py.round(p[0], 12)) + ',' + repr(py.round(p[1], 12)); moved = true;
+        }
+        at += n[k];
+      });
+      if (!moved) return;
+      var r = span(t, '<reaction(?=\\s)[^>]*\\sid="' + q(rid) + '"');
+      var s1 = r && span(t, '<celldesigner:editPoints\\s[^>]*num0=', r[0], r[1]);
+      if (s1) { var c = t.indexOf('>', s1[0]) + 1, d = t.indexOf('<', c); E.push([c, d, toks.join(' ')]); }
+    });
+    E.sort(function (a, b) { return b[0] - a[0]; }).forEach(function (e) { t = t.slice(0, e[0]) + e[2] + t.slice(e[1]); });
+    return t;
+  }
+  // the text t with every line's bend points where the GraphML g (cd_edit's, of the text before) has them: t's own GraphML
+  // (its ports, so every linkAnchor stays as it is) given g's absolute bend points, edge by edge, then written back by
+  // cd_edit's apply, which writes a line's points again only where its frame or its points differ
+  function keptBends(t, g) {
+    var o = { DOMParser: DP }, was = {}, E = /<edge id="([^"]*)"[\s\S]*?<\/edge>/g, P = /(<y:Path\b[^>]*?)(\/>|>([\s\S]*?)<\/y:Path>)/, m;
+    while ((m = E.exec(g))) { var p = P.exec(m[0]); was[m[1]] = p && p[3] ? p[3] : ''; }
+    var now = ed.graphml(t, null, o).replace(E, function (x, id) {
+      if (!Object.prototype.hasOwnProperty.call(was, id)) return x;
+      return x.replace(P, function (y, h) { return was[id] ? h + '>' + was[id] + '</y:Path>' : h + '/>'; });
+    });
+    return ed.apply(t, now, o);
+  }
+  var COMPOUND = /(?:urn:miriam:|identifiers\.org\/)(?:obo\.chebi|chebi|pubchem\.compound|kegg\.compound|drugbank)[:\/]/i;   // a copy of the converter's celldesigner.py COMPOUND, its master
+  // ---- copy and paste between CellDesigner maps (the editor's Cut, Copy and Paste) ----
+  //   clipOut(t, ids) -> the clipboard of the aliases ids (the editor's node ids, those a move of the selection takes), null
+  //     when none is an alias: { fmt: 'cd', text, glyphs, box, all }. text: a CellDesigner document of the piece alone, each
+  //     element's text as the map has it: the aliases (a complex's members with it; a member alone is not copied), their
+  //     species, the proteins, genes and RNAs they name, a compartment alias's compartment, and every reaction whose base
+  //     reactants and products are all copied, its square with it; of such a reaction what joins species not copied (a
+  //     modifier, an added reactant or product, a gate's input) cut by remove(), the same rules as Delete. glyphs: the top
+  //     aliases (compartments, species and complexes not in a complex), each { id, box, ref }, ref its compartment alias
+  //     where copied too; box round them; all: every alias copied
+  //   clipIn(t, clip, o) -> { text, ids, tops, reactions, joined, differ }: the piece written into the map t, every place
+  //     moved by o.dx, o.dy (boxes, a compartment's name point, a logic gate's own point; lines keep theirs, in the frame of
+  //     their ends). A top alias whose compartment was not copied goes into o.refs[its id] (a compartment alias of t), else
+  //     onto the map. A compartment: t's of the same name, else a new one. A species: t's species of the same name, class,
+  //     reference type, state (homodimer, residues by name and state, structural states), members (a complex) and
+  //     compartment after the paste, a new alias of it (joined: its notes and annotation are t's; differ names those whose
+  //     copied ones were not the same), else a new species; the one it was copied from first (a paste in its own map).
+  //     A reference: t's of the same name and type holding every copied residue (by name, or place where unnamed), else a
+  //     copy. A reaction always new, its modifiers listed on their species (catalyze). Ids and metaids kept where t has
+  //     none, else the next of the kind as CellDesigner gives them. ids: old alias id -> new; tops: the new top
+  //     aliases; reactions: the new reactions
+  var CLIP_ID = { compartmentAlias: 'ca', complexSpeciesAlias: 'csa', speciesAlias: 'sa', protein: 'pr', gene: 'gn', RNA: 'rn', AntisenseRNA: 'arn' };
+  var CLIP_REFS = { protein: 'listOfProteins', gene: 'listOfGenes', RNA: 'listOfRNAs', AntisenseRNA: 'listOfAntisenseRNAs' };
+  var ALIAS_OPEN = '<celldesigner:(?:compartmentAlias|complexSpeciesAlias|speciesAlias)(?=\\s)';
+  function slice(t, sp) { return t.slice(sp[0], sp[1]); }
+  function isAlias(t, id) { return !!span(t, ALIAS_OPEN + '[^>]*\\sid="' + q(id) + '"'); }
+  function compSpan(t, cid) { return spanAt(t, 'compartment', cid, '<compartment(?=\\s)[^>]*\\sid="' + q(cid) + '"'); }
+  function clipOut(t, ids) {
+    var want = new Set();
+    var take = function (a) { if (want.has(a)) return; var A = alias(t, a); want.add(a); if (A.kind === 'complexSpeciesAlias') inside(t, 'complexSpeciesAlias', a).forEach(take); };
+    (ids || []).forEach(function (a) { if (isAlias(t, a) && !alias(t, a).complex) take(a); });   // a member goes only with its complex
+    if (!want.size) return null;
+    var W = Array.from(want), re = new RegExp('["\',>](?:' + W.map(q).join('|') + ')["\',<]'), rxs = [], extra = new Set(), i = 0, s;
+    while ((s = span(t, '<reaction(?=\\s)', i))) {   // the reactions whose base reactants and products are all copied
+      i = s[1];
+      var x = slice(t, s);
+      if (!re.test(x)) continue;
+      var R = parts(t, at(head(t, s), 'id'));
+      if (!R.br.concat(R.bp).every(function (p) { return want.has(at(p.tag, 'alias')); })) continue;
+      rxs.push(x);
+      var al = /\s(?:alias|aliases)="([^"]*)"|<celldesigner:alias>([^<]*)</g, m;
+      while ((m = al.exec(x))) (m[1] != null ? m[1] : m[2]).split(',').forEach(function (a) { if (a && !want.has(a) && isAlias(t, a)) extra.add(a); });
+    }
+    var L = { ca: [], csa: [], sa: [], inc: [], sp: [], comp: [] }, refs = {}, seen = {};
+    var once = function (k) { if (seen[k]) return false; seen[k] = 1; return true; };
+    W.concat(Array.from(extra)).forEach(function (a) {
+      var A = alias(t, a);
+      L[CLIP_ID[A.kind]].push(slice(t, A.sp));
+      if (A.kind === 'compartmentAlias') { var c = compSpan(t, A.compartment); if (c && once('c ' + A.compartment)) L.comp.push(slice(t, c)); return; }
+      if (once('s ' + A.species)) (A.s.inc ? L.inc : L.sp).push(slice(t, A.s.sp));
+      var cid = !A.s.inc && at(head(t, A.s.sp), 'compartment'), cs = cid && compSpan(t, cid);   // its compartment's name, to find it in the map pasted into
+      if (cs && cid !== 'default' && once('c ' + cid)) L.comp.push(slice(t, cs));
+      var rs = A.s.ref && reference(t, A.s.ref);
+      if (rs && once('r ' + A.s.ref)) { var k = /^<celldesigner:(\w+)/.exec(head(t, rs))[1]; (refs[k] = refs[k] || []).push(slice(t, rs)); }
+    });
+    var list = function (tag, items, keep) { return items.length ? '<' + tag + '>\n' + items.join('\n') + '\n</' + tag + '>\n' : keep ? '<' + tag + '/>\n' : ''; };
+    var doc = /<sbml\b[^>]*>/.exec(t)[0] + '\n<model metaid="clip" id="clip">\n<annotation>\n<celldesigner:extension>\n<celldesigner:modelVersion>4.0</celldesigner:modelVersion>\n' +
+      '<celldesigner:modelDisplay sizeX="1" sizeY="1"/>\n' + list(CD + 'listOfIncludedSpecies', L.inc) + list(CD + 'listOfCompartmentAliases', L.ca, 1) +
+      list(CD + 'listOfComplexSpeciesAliases', L.csa, 1) + list(CD + 'listOfSpeciesAliases', L.sa, 1) +
+      Object.keys(CLIP_REFS).map(function (k) { return list(CD + CLIP_REFS[k], refs[k] || [], 1); }).join('') + '</celldesigner:extension>\n</annotation>\n' +
+      list('listOfCompartments', ['<compartment metaid="default" id="default" size="1" units="volume"/>'].concat(L.comp)) + list('listOfSpecies', L.sp) + list('listOfReactions', rxs) + '</model>\n</sbml>\n';
+    if (extra.size) doc = remove(doc, Array.from(extra));
+    var x1 = Infinity, y1 = Infinity, x2 = -Infinity, y2 = -Infinity, glyphs = [];
+    W.forEach(function (a) {
+      var A = alias(t, a);
+      if (A.complex || !A.box) return;
+      var b = A.box;
+      x1 = Math.min(x1, b[0]); y1 = Math.min(y1, b[1]); x2 = Math.max(x2, b[0] + b[2]); y2 = Math.max(y2, b[1] + b[3]);
+      glyphs.push({ id: a, box: b, ref: A.ca && want.has(A.ca) ? A.ca : null });
+    });
+    if (!glyphs.length) return null;   // nothing with a box (a close-up compartment alone): nothing copied
+    return { fmt: 'cd', text: doc, glyphs: glyphs, box: [x1, y1, x2 - x1, y2 - y1], all: W };
+  }
+  function clipIn(t, clip, o) {
+    o = o || {};
+    var m = clip.text, dx = o.dx || 0, dy = o.dy || 0, refsIn = o.refs || {};
+    var used = new Set(), re = /\s(?:id|metaid)="([^"]*)"/g, mm;
+    while ((mm = re.exec(t))) used.add(mm[1]);
+    var free = function (v) { return !used.has(v); }, tops = {};
+    var fresh = function (old, p) {   // old where free, else CellDesigner's next of the kind
+      if (old && free(old)) { used.add(old); return old; }
+      if (tops[p] == null) tops[p] = p === 'CDMT' ? +metas(t)().slice(4) - 1 : +next(t, p).slice(p.length) - 1;
+      var v;
+      do { tops[p]++; v = p === 'CDMT' ? 'CDMT' + String(tops[p]).padStart(5, '0') : p + tops[p]; } while (!free(v));
+      used.add(v); return v;
+    };
+    var each = function (open) { return all(m, open, [0, m.length]); };
+    var A = {}, aliases = each(ALIAS_OPEN).map(function (e) { var a = alias(m, at(e.tag, 'id')); A[a.id] = a; return a; });
+    // compartments: t's of the same name, else new (those of the compartment aliases copied); a species' own, by name or the default
+    var cmap = {}, cnew = [], cname = {};
+    each('<compartment(?=\\s)').forEach(function (e) {
+      var cid = at(e.tag, 'id'), nm = at(e.tag, 'name');
+      if (cid === 'default') return;
+      var hit = nm ? span(t, '<compartment(?=\\s)[^>]*\\sname="' + q(nm) + '"') : null;
+      cname[cid] = e;
+      if (hit) cmap[cid] = at(head(t, hit), 'id');
+    });
+    aliases.forEach(function (a) { if (a.kind === 'compartmentAlias' && cmap[a.compartment] == null && cname[a.compartment]) { cmap[a.compartment] = fresh(a.compartment, 'c'); cnew.push([cname[a.compartment], a]); } });
+    var amap = {};
+    aliases.forEach(function (a) { amap[a.id] = fresh(a.id, CLIP_ID[a.kind]); });
+    var tgtCa = function (id) { if (!id || !isAlias(t, id)) return null; var K = alias(t, id); return K.kind === 'compartmentAlias' ? K : null; };
+    var land = {};   // a top species' or complex's place: { ca, comp, box (the compartment it went into), moved }
+    aliases.forEach(function (a) {
+      if (a.kind === 'compartmentAlias' || a.complex) return;
+      if (a.ca && A[a.ca]) { land[a.id] = { ca: amap[a.ca], comp: cmap[A[a.ca].compartment] || 'default', moved: false }; return; }
+      var K = tgtCa(refsIn[a.id]);
+      land[a.id] = K ? { ca: K.id, comp: K.compartment, box: K.box, moved: true } : { ca: null, comp: 'default', moved: true };
+    });
+    var landOf = function (a) { while (a.complex) a = A[a.complex]; return land[a.id]; };
+    // what a species is, apart from its compartment: name, class, reference type, state, members
+    var rkey = function (tag) { var n = at(tag, 'name'); return n != null && n !== '' ? unesc(n) : '@' + F(at(tag, 'angle') || 0).toFixed(2); };
+    var members = function (x, sid) { return all(x, '<celldesigner:species(?=\\s)', [0, x.length]).filter(function (e) { return slice(x, e.sp).indexOf('<celldesigner:complexSpecies>' + sid + '<') >= 0; }).map(function (e) { return species(x, at(e.tag, 'id')); }); };
+    var keyOf = function (x, s) {
+      var seg = slice(x, s.sp), st = /<celldesigner:state>([\s\S]*?)<\/celldesigner:state>/.exec(seg), body = st ? st[1] : '', hd = /<celldesigner:homodimer>(\d+)</.exec(body);
+      var rs = s.ref && reference(x, s.ref), res = {}, mods = [], ss = [], k, r2;
+      if (rs) all(x, '<celldesigner:modificationResidue ', rs).forEach(function (r) { res[at(r.tag, 'id')] = rkey(r.tag); });
+      var rm = /<celldesigner:modification\s[^>]*>/g;
+      while ((k = rm.exec(body))) mods.push((res[at(k[0], 'residue')] || at(k[0], 'residue')) + '=' + at(k[0], 'state'));
+      var rx = /\sstructuralState="([^"]*)"/g;
+      while ((r2 = rx.exec(body))) ss.push(unesc(r2[1]));
+      var key = [unesc(s.name || ''), s.cls, rs ? /^<celldesigner:(\w+)/.exec(head(x, rs))[1] + ':' + (at(head(x, rs), 'type') || '') : '', hd ? +hd[1] : 1, mods.sort(), ss.sort()];
+      if (s.cls === 'COMPLEX') key.push(members(x, s.id).map(function (c) { return keyOf(x, c); }).sort());
+      return JSON.stringify(key);
+    };
+    var notes = function (x, s) { try { var p = parts_(x, s); return (p.text + p.rdf).replace(/\srdf:about="[^"]*"/g, '').replace(/\s+/g, ' ').trim(); } catch (e) { return ''; } };
+    var smap = {}, inc = {}, newSp = [], newInc = [], joined = [], differ = [], byName = {};
+    all(t, '<species(?=\\s)', [0, t.length]).forEach(function (e) { var k = at(e.tag, 'name') || ''; (byName[k] = byName[k] || []).push(at(e.tag, 'id')); });   // the map's species by name (none: '')
+    var pair = function (cx, tx) {   // a joined complex's members, clip's to t's, by key
+      var left = members(t, tx);
+      members(m, cx).forEach(function (c) {
+        var k = keyOf(m, c), j = left.findIndex(function (d) { return keyOf(t, d) === k; });
+        if (j < 0) return;
+        inc[tx + '\u0001' + c.id] = left[j].id;
+        if (c.cls === 'COMPLEX') pair(c.id, left[j].id);
+        left.splice(j, 1);
+      });
+    };
+    var spFor = function (a) {   // a top alias's species in t
+      var L0 = land[a.id], s = a.s, k = s.id + '\u0001' + L0.comp;
+      if (smap[k]) return smap[k];
+      var key = keyOf(m, s), hit = (byName[s.name == null ? '' : s.name] || [])
+        .filter(function (id) { var T = species(t, id); return (at(head(t, T.sp), 'compartment') || 'default') === L0.comp && keyOf(t, T) === key; })
+        .sort(function (p, r) { return (r === s.id) - (p === s.id); })[0];
+      if (hit) {
+        smap[k] = hit;
+        joined.push(unesc(s.name || hit));
+        if (notes(m, s) !== notes(t, species(t, hit))) differ.push(unesc(s.name || hit));
+        if (s.cls === 'COMPLEX') pair(s.id, hit);
+      } else { smap[k] = fresh(s.id, 's'); newSp.push([s, smap[k], L0.comp]); }
+      return smap[k];
+    };
+    var spOf = {};
+    var aliasSp = function (a) {
+      if (spOf[a.id]) return spOf[a.id];
+      if (!a.complex) return (spOf[a.id] = spFor(a));
+      var up = aliasSp(A[a.complex]), k = up + '\u0001' + a.species;
+      if (!inc[k]) { inc[k] = fresh(a.species, 's'); newInc.push([a.s, inc[k], up]); }
+      return (spOf[a.id] = inc[k]);
+    };
+    aliases.forEach(function (a) { if (a.species) aliasSp(a); });
+    // references: t's of the same name and type holding every copied residue, else a copy
+    var rmap = {}, resMap = {}, rnew = [];
+    var refFor = function (ref) {
+      if (rmap[ref]) return rmap[ref];
+      var rs = reference(m, ref), tag = head(m, rs), kind = /^<celldesigner:(\w+)/.exec(tag)[1], keys = {};
+      all(m, '<celldesigner:modificationResidue ', rs).forEach(function (r) { keys[at(r.tag, 'id')] = rkey(r.tag); });
+      var hit = all(t, '<celldesigner:' + kind + '(?=\\s)[^>]*\\sname="' + q(at(tag, 'name') || '') + '"', [0, t.length]).filter(function (e) { return (at(e.tag, 'type') || '') === (at(tag, 'type') || ''); })
+        .map(function (e) { var by = {}; all(t, '<celldesigner:modificationResidue ', e.sp).forEach(function (r) { by[rkey(r.tag)] = at(r.tag, 'id'); }); return [at(e.tag, 'id'), by]; })
+        .filter(function (h) { return Object.keys(keys).every(function (id) { return h[1][keys[id]] != null; }); })[0];
+      if (hit) { rmap[ref] = hit[0]; Object.keys(keys).forEach(function (id) { resMap[ref + '\u0001' + id] = hit[1][keys[id]]; }); }
+      else { rmap[ref] = fresh(ref, CLIP_ID[kind]); rnew.push([kind, attrs(slice(m, rs), 0, [['id', rmap[ref]]])]); }
+      return rmap[ref];
+    };
+    var meta = function (x, old, nid, v) {   // the element's metaid kept with its id, else made fresh; its rdf:about follows the metaid
+      var mt = at(head(x, [0]), 'metaid');
+      x = attrs(x, 0, mt == null ? v : v.concat([['metaid', mt === old ? nid : fresh(mt, 'CDMT')]]));
+      var nm = at(head(x, [0]), 'metaid');
+      return mt == null ? x : x.split('rdf:about="#' + mt + '"').join('rdf:about="#' + nm + '"');
+    };
+    var spXml = function (s, nid, extra) {
+      var x = meta(slice(m, s.sp), s.id, nid, [['id', nid]].concat(extra));
+      x = x.replace(/<celldesigner:listOfCatalyzedReactions>[\s\S]*?<\/celldesigner:listOfCatalyzedReactions>(\r?\n)?/, '');
+      if (s.ref && reference(m, s.ref)) {
+        var nr = refFor(s.ref);
+        x = x.replace(/(<celldesigner:(?:protein|gene|rna|antisenserna)Reference>)[^<]*</, '$1' + nr + '<')
+          .replace(/(<celldesigner:modification\s[^>]*\sresidue=")([^"]*)"/g, function (all_, p, r) { return p + (resMap[s.ref + '\u0001' + r] || r) + '"'; });
+      }
+      return x;
+    };
+    var shift = function (x, open) {   // the x and y of the first element opened by open moved
+      var i = x.indexOf(open);
+      if (i < 0) return x;
+      var tag = head(x, [i]);
+      return attrs(x, i, [['x', num(F(at(tag, 'x')) + dx)], ['y', num(F(at(tag, 'y')) + dy)]]);
+    };
+    var shiftLast = function (pts) { var p = pts.trim().split(/\s+/), k = p.length - 1, xy = p[k].split(','); p[k] = num(F(xy[0]) + dx) + ',' + num(F(xy[1]) + dy); return p.join(' '); };
+    var box = [Infinity, Infinity, -Infinity, -Infinity], topIds = [];
+    var aliasOut = function (a) {
+      var x = slice(m, a.sp), v = [['id', amap[a.id]]], L0 = a.kind === 'compartmentAlias' ? null : landOf(a);
+      if (a.kind === 'compartmentAlias') v.push(['compartment', cmap[a.compartment] || a.compartment]);
+      else {
+        v.push(['species', aliasSp(a)]);
+        if (a.complex) { v.push(['complexSpeciesAlias', amap[a.complex]]); if (a.ca != null) v.push(['compartmentAlias', L0.ca]); }   // a member carrying its complex's compartment
+        else v.push(['compartmentAlias', L0.ca]);
+      }
+      x = shift(shift(attrs(x, 0, v), '<celldesigner:bounds '), '<celldesigner:namePoint ');
+      var b = a.box && [a.box[0] + dx, a.box[1] + dy, a.box[2], a.box[3]];
+      if (b) { box = [Math.min(box[0], b[0]), Math.min(box[1], b[1]), Math.max(box[2], b[0] + b[2]), Math.max(box[3], b[1] + b[3])]; }
+      if (!a.complex) topIds.push(amap[a.id]);
+      if (b && L0 && !a.complex && L0.moved) {   // into another compartment, or none: its offset from that one's top left, as a new species
+        var u = x.indexOf('<celldesigner:usualView>'), ip = u >= 0 ? x.indexOf('<celldesigner:innerPosition ', u) : -1;
+        if (ip >= 0) x = attrs(x, ip, [['x', num(L0.box ? b[0] - L0.box[0] : 0)], ['y', num(L0.box ? b[1] - L0.box[1] : 0)]]);
+      }
+      return x;
+    };
+    var byKind = { compartmentAlias: [], complexSpeciesAlias: [], speciesAlias: [] };
+    aliases.forEach(function (a) { byKind[a.kind].push(aliasOut(a)); });
+    var specOut = newSp.map(function (q2) { return spXml(q2[0], q2[1], [['compartment', q2[2]]]); });
+    var incOut = newInc.map(function (q2) { return spXml(q2[0], q2[1], []).replace(/(<celldesigner:complexSpecies>)[^<]*</, '$1' + q2[2] + '<'); });
+    var compOut = cnew.map(function (q2) {
+      var e = q2[0], cid = at(e.tag, 'id'), x = slice(m, e.sp), out = at(e.tag, 'outside'), K = tgtCa(refsIn[q2[1].id]), v = [['id', cmap[cid]]];
+      v.push(['outside', out && cnew.some(function (c) { return at(c[0].tag, 'id') === out; }) ? cmap[out] : K ? K.compartment : 'default']);
+      return meta(x, cid, cmap[cid], v);
+    });
+    // reactions: new ids; every species and alias they name the pasted one; a gate's own point moved
+    var rnewIds = [];
+    var spOfSid = function (sid) { var a = aliases.filter(function (b) { return b.species === sid; })[0]; return a ? aliasSp(a) : sid; };
+    var rxOut = each('<reaction(?=\\s)').map(function (e) {
+      var rid = at(e.tag, 'id'), nid = fresh(rid, 're'), x = slice(m, e.sp), gate = /<celldesigner:reactionType>BOOLEAN_LOGIC_GATE</.test(x);
+      rnewIds.push(nid);
+      x = x.replace(/<(speciesReference|modifierSpeciesReference)\b[^>]*?(?:\/>|>[\s\S]*?<\/\1>)/g, function (el) {
+        var al = /<celldesigner:alias>([^<]*)</.exec(el), sid = at(head(el, [0]), 'species'), v = [['species', al && A[al[1]] ? aliasSp(A[al[1]]) : spOfSid(sid)]], mt = at(head(el, [0]), 'metaid');
+        if (mt != null) v.push(['metaid', fresh(mt, 'CDMT')]);
+        return attrs(el, 0, v).replace(/<celldesigner:alias>([^<]*)</, function (all_, a) { return '<celldesigner:alias>' + (amap[a] || a) + '<'; });
+      });
+      x = x.replace(/<(?!\/|reaction\s)[A-Za-z][^>]*>/g, function (tag) {
+        var v = [], a = at(tag, 'alias'), as = at(tag, 'aliases');
+        if (a != null && A[a]) {
+          v.push(['alias', amap[a]]);
+          ['species', 'reactant', 'product'].forEach(function (k) { if (at(tag, k) != null) v.push([k, aliasSp(A[a])]); });
+        }
+        if (as != null) {
+          var list_ = as.split(',');
+          v.push(['aliases', list_.map(function (b) { return amap[b] || b; }).join(',')]);
+          if (at(tag, 'modifiers') != null) v.push(['modifiers', list_.map(function (b) { return A[b] ? aliasSp(A[b]) : b; }).join(',')]);
+        }
+        if (/^BOOLEAN_LOGIC_GATE_/.test(at(tag, 'type') || '') && at(tag, 'editPoints')) v.push(['editPoints', shiftLast(at(tag, 'editPoints'))]);
+        return v.length ? attrs(tag, 0, v) : tag;
+      });
+      if (gate) x = x.replace(/(<celldesigner:editPoints>)([^<]*)</, function (all_, p, pts) { return p + shiftLast(pts) + '<'; });
+      return meta(x, rid, nid, [['id', nid]]);
+    });
+    // written in: the lists in the file's own form (add), the SBML lists in L2V4's order
+    var put_ = function (tag, items, a, b, make) { if (items.length) t = add(t, tag, items.join('\n'), a, b, make()); };
+    put_(CD + 'listOfCompartmentAliases', byKind.compartmentAlias, 0, t.length, function () { return extEnd(t); });
+    put_(CD + 'listOfComplexSpeciesAliases', byKind.complexSpeciesAlias, 0, t.length, function () { return extEnd(t); });
+    put_(CD + 'listOfSpeciesAliases', byKind.speciesAlias, 0, t.length, function () { return extEnd(t); });
+    Object.keys(CLIP_REFS).forEach(function (k) { put_(CD + CLIP_REFS[k], rnew.filter(function (r) { return r[0] === k; }).map(function (r) { return r[1]; }), 0, t.length, function () { return extEnd(t); }); });
+    if (incOut.length) t = add(t, CD + 'listOfIncludedSpecies', incOut.join('\n'), 0, extEnd(t), after(t, '>', t.indexOf('<celldesigner:modelDisplay ')));
+    put_('listOfCompartments', compOut, 0, t.length, function () { return before(t, ['<listOfSpecies', '<listOfReactions', '</model>']); });
+    put_('listOfSpecies', specOut, 0, t.length, function () { return after(t, '</listOfCompartments>'); });
+    put_('listOfReactions', rxOut, 0, t.length, function () { return before(t, ['<listOfEvents', '</model>']); });
+    rnewIds.forEach(function (rid) { parts(t, rid).mods.forEach(function (md) { if (!isGate(md)) t = catalyze(t, at(md.tag, 'modifiers'), rid); }); });
+    if (box[0] < Infinity) t = grow(t, [box[0], box[1], box[2] - box[0], box[3] - box[1]]);
+    return { text: t, ids: amap, tops: topIds, reactions: rnewIds, joined: joined, differ: differ };
+  }
+
+  // ---- rate laws ----
+  // what each reaction's kineticLaw names against what the reaction has: { species: { id: name }, rx: { rid: { uses,
+  // parts, label } } }; uses: the names in the law's math (ci) less its own parameters, parts: the species of its
+  // reactants, products and modifiers, label: [base reactants' names, base products' names]. Only species ids count
+  var lawsMemo = [];   // the last two texts read: a step's file is the next step's file before
+  function laws(t) {
+    for (var k = 0; k < lawsMemo.length; k++) if (lawsMemo[k][0] === t) return lawsMemo[k][1];
+    var L = lawsOf(t); lawsMemo = [[t, L]].concat(lawsMemo.slice(0, 1));
+    return L;
+  }
+  function lawsOf(t) {
+    var sp = {}, rx = {}, m, re = /<species(?=\s)[^>]*>/g;
+    var nm = shownName;
+    while ((m = re.exec(t))) { var id = at(m[0], 'id'); if (id) sp[id] = nm(at(m[0], 'name') || id); }
+    var i = 0, o;
+    while ((o = t.indexOf('<reaction ', i)) >= 0) {
+      var e = t.indexOf('</reaction>', o), r = t.slice(o, e < 0 ? t.length : e), k0 = r.indexOf('<kineticLaw'), k1 = r.indexOf('</kineticLaw>');
+      i = e < 0 ? t.length : e;
+      if (k0 < 0) continue;
+      var law = r.slice(k0, k1 < 0 ? r.length : k1), own = {}, uses = {}, parts = {}, x;
+      var pr = /<(?:parameter|localParameter)(?=\s)[^>]*>/g; while ((x = pr.exec(law))) own[at(x[0], 'id')] = 1;
+      var ci = /<ci(?:\s[^>]*)?>\s*([^<\s]+)\s*<\/ci>/g; while ((x = ci.exec(law))) if (!own[x[1]]) uses[x[1]] = 1;
+      var rf = /<(?:speciesReference|modifierSpeciesReference)(?=\s)[^>]*>/g; while ((x = rf.exec(r))) parts[at(x[0], 'species')] = 1;
+      var base = function (tag, list) {
+        var b = [], y, rb = new RegExp('<celldesigner:' + tag + '(?=\\s)[^>]*>', 'g');
+        while ((y = rb.exec(r))) b.push(at(y[0], 'species'));
+        if (!b.length) { var l = span(r, '<' + list + '>'), rs = /<speciesReference(?=\s)[^>]*>/g; while (l && (y = rs.exec(r.slice(l[0], l[1])))) b.push(at(y[0], 'species')); }
+        return b;
+      };
+      rx[at(r.slice(0, r.indexOf('>') + 1), 'id')] = { uses: Object.keys(uses), parts: parts, label: [base('baseReactant', 'listOfReactants'), base('baseProduct', 'listOfProducts')] };
+    }
+    return { species: sp, rx: rx };
+  }
+  // the species a change left named by a rate law of a reaction that no longer has them (a line's end moved, a modifier
+  // or a species deleted): [{ reaction, label, names: [{ species, name, deleted }] }], only what the change added: a
+  // name the law used of a species that was its reaction's participant before and is not now, or a species there before
+  // and gone. Nothing for a text without rate laws
+  function lawGaps(before, after) {
+    if (after.indexOf('<kineticLaw') < 0 || before.indexOf('<kineticLaw') < 0) return [];
+    var B = laws(before), A = laws(after), out = [];
+    Object.keys(A.rx).forEach(function (rid) {
+      var a = A.rx[rid], b = B.rx[rid];
+      if (!b) return;
+      var names = a.uses.filter(function (s) { return B.species[s] && (!A.species[s] || b.parts[s] && !a.parts[s]); }).map(function (s) { return { species: s, name: B.species[s], deleted: !A.species[s] }; });
+      if (!names.length) return;
+      var nm = function (l) { return l.map(function (s) { return A.species[s] || s; }).join(' + '); };
+      out.push({ reaction: rid, label: nm(a.label[0]) + ' → ' + nm(a.label[1]), names: names });
+    });
+    return out;
+  }
+  // the note the editor shows for lawGaps' answer, '' for none
+  function lawSays(gaps) {
+    if (!gaps.length) return '';
+    var seen = {}, list = [];
+    gaps.forEach(function (g) { g.names.forEach(function (n) { if (!seen[n.species]) { seen[n.species] = 1; list.push(n.name + (n.deleted ? ', now deleted' : '')); } }); });
+    var and = list.length < 2 ? list[0] : list.slice(0, -1).join(', ') + ' and ' + list[list.length - 1];
+    return gaps.length === 1 ? 'The rate law of ' + gaps[0].label + ' still uses ' + and + '; it was not changed.'
+      : 'The rate laws of ' + gaps.length + ' reactions still use ' + and + '; they were not changed.';
+  }
+
+  var api = { sbgnKinds: sbgnKinds, cdOnlyKinds: cdOnlyKinds, clipOut: clipOut, clipIn: clipIn, refs: refs, setRefs: setRefs, idsOf: idsOf, setIds: setIds, picture: picture, pictureOf: pictureOf, backgrounds: backgrounds, bgStack: bgStack, background: background, backgroundSet: backgroundSet, backgroundRemove: backgroundRemove, freeTexts: freeTexts, freeText: freeText, freeTextSet: freeTextSet, freeTextRemove: freeTextRemove, freeTextFit: freeTextFit, LOOK: LOOK, COMP: COMP, lineColour: lineColour, recolourLine: recolourLine, lineWidth: lineWidth, rewidthLine: rewidthLine, stoichiometry: stoichiometry, restoich: restoich, participants: participants, PROCESS: PROCESS, REDUCED: REDUCED, stimStyle: stimStyle, MODS: MODS, NEED: NEED, about: about, aliasInfo: aliasInfo, classColour: classColour, compartmentColour: compartmentColour, classColours: classColours, classSize: classSize, empty: empty, species: newSpecies, compartment: compartment, rename: rename, namePlace: namePlace, nameAt: nameAt, nameInfo: nameInfo, retype: retype, remove: remove, reaction: reaction, reduced: reduced,
+    reactant: reactant, product: product, modifier: modifier, reactionType: reactionType, reversible: reversible, linkInfo: linkInfo, linkLine: linkLine, modifierType: modifierType, removeLine: removeLine,
     gate: gate, gateInput: gateInput, gateInputRemove: gateInputRemove, gateType: gateType, residue: residue, residueState: residueState,
-    residueRemove: residueRemove, residueName: residueName, residueMove: residueMove, structuralMove: structuralMove, features: features, STATES: STATES, placesFor: placesFor, ratioAngle: ratioAngle, bounds: bounds, proteinAliases: proteinAliases, joinKin: joinKin, structural: structural, info: info, infoUnit: infoUnit, INFO: INFO, homodimer: homodimer, look: look, restyle: restyle, recolourAll: recolourAll, colours: colours, cdName: cdName, joinable: joinable, join: join, leave: leave };
+    residueRemove: residueRemove, residueName: residueName, sitesOut: sitesOut, sitesIn: sitesIn, sitesState: sitesState, residueMove: residueMove, structuralMove: structuralMove, features: features, STATES: STATES, placesFor: placesFor, ratioAngle: ratioAngle, bounds: bounds, proteinAliases: proteinAliases, joinKin: joinKin, structural: structural, info: info, infoUnit: infoUnit, INFO: INFO, homodimer: homodimer, look: look, restyle: restyle, recolourAll: recolourAll, colours: colours, cdName: cdName, joinable: joinable, join: join, leave: leave };
+  Object.keys(api).forEach(function (k) {   // a file in CellDesigner 4.0's layout written back in it (older, bare)
+    var f = api[k];
+    if (typeof f === 'function' && !/^[A-Z]/.test(k)) api[k] = function (t) { var r = f.apply(this, arguments); return typeof t === 'string' && older(t) ? bare(r) : r; };
+  });
+  // a file that declares the celldesigner prefix on each annotation and not on <sbml> (COPASI's saves, BioModels): what is
+  // written here uses the prefix anywhere, so a call that writes is made again on the file with the prefix declared on
+  // <sbml>; a call that reads, or changes nothing, gives what it gives on the file as it came
+  var CDNS = ' xmlns:celldesigner="http://www.sbml.org/2001/ns/celldesigner"';
+  function rootTag(t) { var m = /<sbml(?=[\s>])[^>]*>/.exec(t); return m && m.index < 2000 ? m : null; }
+  function undeclared(t) { var m = rootTag(t); return !!m && m[0].indexOf('xmlns:celldesigner=') < 0 && t.indexOf('<celldesigner:') >= 0; }
+  function declared(t) { var m = rootTag(t), at = m.index + 5; return t.slice(0, at) + CDNS + t.slice(at); }
+  Object.keys(api).forEach(function (k) {
+    var f = api[k];
+    if (typeof f !== 'function' || /^[A-Z]/.test(k)) return;
+    api[k] = function (t) {
+      var r = f.apply(this, arguments);
+      if (typeof t !== 'string' || !undeclared(t)) return r;
+      var text = typeof r === 'string' ? r : r && typeof r === 'object' && !Array.isArray(r) && typeof r.text === 'string' ? r.text : null;
+      if (text === null || text === t) return r;
+      return f.apply(this, [declared(t)].concat([].slice.call(arguments, 1)));
+    };
+  });
+  api.lawGaps = lawGaps; api.lawSays = lawSays;   // past the wrapper: they write nothing, and older() would read both texts again
   if (node) module.exports = api; else root.cd_make = api;
 })(typeof window !== 'undefined' ? window : globalThis);

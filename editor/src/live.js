@@ -1,57 +1,62 @@
+import { shared, V } from './state.js';
+import { beadPose, boxOf, curved, drag, edges2, f1, full, gE, gN, grown, holds, inRim, line, livePath, mv, nodes2, num, outlineD, points, rimOf, ringsOf, tops, x0, y0 } from './core.js';
+import { svList, svParts } from './create.js';
+
     // ---------- the live drawing of a move (editor/src/live.js) ----------
     // What a drag, a held arrow key, a dragged port or a resize shows before the release, on every format: the groups of
     // what moves shifted (shift, keyShift, unshift), the holders growing round it (liveFit, liveDraw, liveRec), a node
     // resized by its handles (sizeLive), the lines it touches drawn in full (liveLines, fullLines), all in the picture's
-    // frame (picOff, toPic). A format with a way of its own gives it through liveFmt(): CellDesigner (liveCd, celldesigner.js)
+    // frame (picOff, toPic). A format with a way of its own gives it through liveFmt(), its format object's live(): CellDesigner (liveCd, celldesigner.js)
     // its process glyphs following their segments, its reactions drawn by the drop's code and its holders by cdrender;
-    // GraphML and SBGN-ML maps (liveY, graphml.js) their arcs and the processes and gates at them drawn by the yEd
+    // GraphML and SBGN-ML maps (liveY, drawing.js) their arcs and the processes and gates at them drawn by the yEd
     // renderer. What is drawn here is put back when the map is drawn again.
-    function liveFmt() { return cd ? liveCd : liveY; }
+    function liveFmt() { return shared.F.live(); }
     // compartments are containers: resized by dragging an edge or a handle, and grown by themselves
     // when what they hold is moved past their margin; liveC: their boxes while a drag runs (index in nodes2 -> box),
     // drawn on the picture at once, until the renderer has drawn the map again
     // liveOrig: per holder drawn live, how to put back what the renderer drew (liveRec's record, or a CellDesigner
     // holder's { back, at }: liveBack)
-    var liveC = null, liveOrig = null;
-    function bx(i) { if (poseNow && poseNow[i]) return poseNow[i].box; if (liveC && liveC[i]) return liveC[i]; var b = boxOf(i);
-      if (liveG && liveG[i]) return [b[0] + liveG[i][0], b[1] + liveG[i][1], b[2], b[3]]; return mv && mv.n.has(i) ? [b[0] + mv.dx, b[1] + mv.dy, b[2], b[3]] : b; }
+    function bx(i) { if (shared.poseNow && shared.poseNow[i]) return shared.poseNow[i].box; if (shared.liveC && shared.liveC[i]) return shared.liveC[i]; var b = boxOf(i);
+      // a glyph's shift (liveG) counts from where it was last drawn: one the keys moved in the file too (a compartment
+      // selected takes the processes inside it) starts from its place before the keys, else the keys' move counts twice
+      if (shared.liveG && shared.liveG[i]) { var r = restBox(i); return [r[0] + shared.liveG[i][0], r[1] + shared.liveG[i][1], b[2], b[3]]; } return mv && mv.n.has(i) ? [b[0] + mv.dx, b[1] + mv.dy, b[2], b[3]] : b; }
     // the holders round what moves (and round the one resized) grown as on release (grown), drawn at once; seed: the
     // box of the one resized, which grows its holder only in Layout editing (in Full one resized past it leaves it) or
     // when it is no compartment (a macromolecule resized by its handles)
     function liveFit(seed) {
-      liveC = seed || null;
+      shared.liveC = seed || null;
       var ks = seed ? Object.keys(seed).map(Number).filter(function (i) { return !full() || !nodes2[i].comp; }) : mv && drag ? tops(mv.n, drag.alone) : [];
       var nb = ks.length ? grown(ks, bx, boxOf, function (k) { return !!(mv && mv.n.has(k)); }, drag && drag.away) : {};
-      liveC = Object.assign({}, seed || {}, nb);
-      if (!Object.keys(liveC).length) liveC = null;
+      shared.liveC = Object.assign({}, seed || {}, nb);
+      if (!Object.keys(shared.liveC).length) shared.liveC = null;
       liveDraw(seed ? Object.keys(seed).map(Number).filter(function (i) { return !holds(i); }) : []);
       return Object.keys(nb).some(function (k) { return nodes2[+k].comp; });   // a compartment grows round what moves
     }
     function undraw(i) {   // a holder drawn as the renderer drew it again
-      if (liveOrig && liveOrig[i]) liveBack(liveOrig[i]);
-      if (liveOrig) delete liveOrig[i];
+      if (shared.liveOrig && shared.liveOrig[i]) liveBack(shared.liveOrig[i]);
+      if (shared.liveOrig) delete shared.liveOrig[i];
     }
     // the picture's frame: a CellDesigner picture is in the file's places, which a shift (out of negative places or the canvas
     // fit, cd_edit.place) puts x0, y0 from the editor's (the frame's two translates cancel inside the picture); a GraphML
     // picture is in the editor's own. Everything put into the picture during a move (the selection's fill, the live
     // reactions, the holders growing) is placed through it, the one place this is reckoned
-    function picOff() { return cd ? [x0, y0] : [0, 0]; }
+    function picOff() { return shared.F.ownFrame ? [x0, y0] : [0, 0]; }
     function toPic(b) { var o = picOff(); return b.length > 2 ? [b[0] - o[0], b[1] - o[1], b[2], b[3]] : [b[0] - o[0], b[1] - o[1]]; }
-    function liveOff() { liveC = null; if (liveOrig) Object.keys(liveOrig).forEach(function (i) { undraw(+i); }); liveOrig = null; }
+    function liveOff() { shared.liveC = null; if (shared.liveOrig) Object.keys(shared.liveOrig).forEach(function (i) { undraw(+i); }); shared.liveOrig = null; }
     function shift() {   // the drag shown on the drawing itself: groups moved, arcs touched hidden (drawn live)
       if (!gN || !mv) return false;
       if (!mv.dx && !mv.dy) { unshift(); return true; }   // back where it started: the arcs drawn as the renderer drew them
       poseBack();
       var tr = 'translate(' + mv.dx + ' ' + mv.dy + ')';
       mv.n.forEach(function (i) { var g = gN[nodes2[i].id]; if (g) g.setAttribute('transform', tr); });
-      live = live || new Set();
+      shared.live = shared.live || new Set();
       posed();
       edges2.forEach(function (e, k) {
         var a = mv.n.has(e.s), b = mv.n.has(e.t), some = e.pts.some(function (p) { return mv.p.has(p); });
         var gs = gE[e.id];   // a CellDesigner line has two groups, its halo's and its own
         if (!gs || !(a || b || some)) return;
         if (a && b) gs.forEach(function (g) { g.setAttribute('transform', tr); });
-        else { gs.forEach(function (g) { g.style.display = 'none'; }); live.add(k); }
+        else { gs.forEach(function (g) { g.style.display = 'none'; }); shared.live.add(k); }
       });
       liveFmt().glyphs(mv.n, mv.p, null);
       return true;
@@ -59,18 +64,21 @@
     function unshift() {   // the drawing as it was: a press that moved nothing leaves nothing hidden or shifted
       if (gN) Object.keys(gN).forEach(function (k) { gN[k].removeAttribute('transform'); });
       if (gE) Object.keys(gE).forEach(function (k) { gE[k].forEach(function (g) { g.removeAttribute('transform'); g.style.display = ''; }); });
-      poseBack(); live = null; liveG = null; liveOff(); dropCopies(); frozen = false;
+      poseBack(); shared.live = null; shared.liveG = null; liveOff(); dropCopies(); shared.frozen = false;
     }
     // a node shown during a drag as the release will place it, turned and moved (a submap's terminal held on its border,
     // its way by its side): each function of livePose(sets, alone, out) puts into out, by node index, { box, way, turn }
     // (turn: degrees from the way it is drawn); the node's drawing is turned round its centre to that box, its texts kept
     // upright, its lines drawn live to its ports turned with it (bx, posePort, drawnShape)
-    var livePose = [], poseNow = null, poseText = null;
-    function posed() {
+    var livePose;
+    function __run2() {   // run at start, in order (__start)
+    livePose = [beadPose];   // a process on its line follows its line's ends (core.js)
+    }
+    function posed(sets, rs) {   // sets: what moves (the drag's by default); rs: a node being resized, { i, box }
       var out = {};
-      livePose.forEach(function (f) { f(mv, !!(drag && drag.alone), out); });
+      livePose.forEach(function (f) { f(sets || mv, !!(drag && drag.alone), out, rs || null); });
       if (!Object.keys(out).length) return;
-      poseNow = out; poseText = new Map();
+      shared.poseNow = out; shared.poseText = new Map();
       var o = picOff();
       Object.keys(out).forEach(function (k) {
         var i = +k, p = out[k], b = boxOf(i), g = gN[nodes2[i].id];
@@ -78,19 +86,20 @@
         var c0 = [b[0] + b[2] / 2 - o[0], b[1] + b[3] / 2 - o[1]], c1 = [p.box[0] + p.box[2] / 2 - o[0], p.box[1] + p.box[3] / 2 - o[1]];
         g.setAttribute('transform', 'translate(' + f1(c1[0]) + ' ' + f1(c1[1]) + ') rotate(' + p.turn + ') translate(' + f1(-c0[0]) + ' ' + f1(-c0[1]) + ')');
         if (p.turn) g.querySelectorAll('text').forEach(function (el) {   // turned back round the same centre: the label moves as one, its lines stacked as drawn
-          var was = el.getAttribute('transform'); poseText.set(el, was);
+          if (el.textContent === '\\\\') return;   // the omitted process's two strokes: lines of its glyph, turned with it
+          var was = el.getAttribute('transform'); shared.poseText.set(el, was);
           el.setAttribute('transform', 'rotate(' + (-p.turn) + ' ' + f1(c0[0]) + ' ' + f1(c0[1]) + ')' + (was ? ' ' + was : ''));
         });
-        edges2.forEach(function (e, j) { if ((e.s === i || e.t === i) && gE && gE[e.id]) { gE[e.id].forEach(function (q) { q.style.display = 'none'; }); live.add(j); } });
+        edges2.forEach(function (e, j) { if ((e.s === i || e.t === i) && gE && gE[e.id]) { gE[e.id].forEach(function (q) { q.style.display = 'none'; }); shared.live.add(j); } });
       });
     }
     function poseBack() {   // the nodes posed drawn as before (those the move still shifts get their shift again from shift)
-      if (poseText) poseText.forEach(function (v, el) { if (v == null) el.removeAttribute('transform'); else el.setAttribute('transform', v); });
-      if (poseNow && gN) Object.keys(poseNow).forEach(function (k) { var g = gN[nodes2[+k].id]; if (g && !(mv && mv.n.has(+k))) g.removeAttribute('transform'); });
-      poseNow = null; poseText = null;
+      if (shared.poseText) shared.poseText.forEach(function (v, el) { if (v == null) el.removeAttribute('transform'); else el.setAttribute('transform', v); });
+      if (shared.poseNow && gN) Object.keys(shared.poseNow).forEach(function (k) { var g = gN[nodes2[+k].id]; if (g && !(mv && mv.n.has(+k))) g.removeAttribute('transform'); });
+      shared.poseNow = null; shared.poseText = null;
     }
     function posePort(i, off, k) {   // a line's port on node i as its pose places it (else turned with it)
-      var p = poseNow && poseNow[i];
+      var p = shared.poseNow && shared.poseNow[i];
       if (!p) return off;
       if (p.ports && p.ports[k]) return p.ports[k];
       if (!p.turn) return off;
@@ -99,33 +108,145 @@
     }
     function keyShift(ks, dx, dy) {   // the keys' move on the drawing: groups moved by the sum since the last drawing, arcs touched drawn live
       if (!gN) return;
-      keyed = keyed || { n: new Set(), p: new Set(), dx: 0, dy: 0 };
-      frozen = false; keyed.dx += dx; keyed.dy += dy; ks.n.forEach(function (i) { keyed.n.add(i); }); ks.p.forEach(function (i) { keyed.p.add(i); });
-      var tr = 'translate(' + keyed.dx + ' ' + keyed.dy + ')';
-      keyed.n.forEach(function (i) { var g = gN[nodes2[i].id]; if (g) g.setAttribute('transform', tr); });
-      live = live || new Set();
+      shared.keyed = shared.keyed || { n: new Set(), p: new Set(), dx: 0, dy: 0 };
+      shared.frozen = false; shared.keyed.dx += dx; shared.keyed.dy += dy; ks.n.forEach(function (i) { shared.keyed.n.add(i); }); ks.p.forEach(function (i) { shared.keyed.p.add(i); });
+      var tr = 'translate(' + shared.keyed.dx + ' ' + shared.keyed.dy + ')';
+      shared.keyed.n.forEach(function (i) { var g = gN[nodes2[i].id]; if (g) g.setAttribute('transform', tr); });
+      shared.live = shared.live || new Set();
       edges2.forEach(function (e, k) {
         var a = ks.n.has(e.s), b = ks.n.has(e.t), some = e.pts.some(function (p) { return ks.p.has(p); });
         var gs = gE[e.id];
         if (!gs || !(a || b || some)) return;
-        gs.forEach(function (g) { g.style.display = 'none'; }); live.add(k);   // the file has the new places: drawn from them
+        gs.forEach(function (g) { g.style.display = 'none'; }); shared.live.add(k);   // the file has the new places: drawn from them
       });
-      liveFmt().glyphs(keyed.n, keyed.p, [keyed.dx, keyed.dy]);
+      liveFmt().glyphs(shared.keyed.n, shared.keyed.p, [shared.keyed.dx, shared.keyed.dy]);
     }
     // the arcs following a move drawn in full, so a drag feels natural:
     // each a copy of the renderer's own group of that arc, so it keeps its colour, width and
     // dashes; its line goes through the new places, and what is drawn at an end (arrowhead, circle, bar) is carried to
     // that end, turned as the end's segment turned. The originals are hidden; the copies go when the map is drawn again
-    var copies = [], frozen = false;
-    function restBox(i) { var b = boxOf(i), k = keyed && keyed.n.has(i); return k ? [b[0] - keyed.dx, b[1] - keyed.dy, b[2], b[3]] : b; }
-    function restPt(pi) { var p = points[pi], k = keyed && keyed.p && keyed.p.has(pi); return [num(p, 'x') - (k ? keyed.dx : 0), num(p, 'y') - (k ? keyed.dy : 0)]; }
+    function restBox(i) { var b = boxOf(i), k = shared.keyed && shared.keyed.n.has(i); return k ? [b[0] - shared.keyed.dx, b[1] - shared.keyed.dy, b[2], b[3]] : b; }
+    function restPt(pi) { var p = points[pi], k = shared.keyed && shared.keyed.p && shared.keyed.p.has(pi); return [num(p, 'x') - (k ? shared.keyed.dx : 0), num(p, 'y') - (k ? shared.keyed.dy : 0)]; }
     function dropCopies() {   // the copies taken away, an original shown again unless its arc still follows a move
-      copies.forEach(function (c) { c[0].remove(); if (c[1] && !(live && live.has(c[2]))) c[1].style.display = ''; });
-      copies = [];
+      shared.copies.forEach(function (c) { c[0].remove(); if (c[1] && !(shared.live && shared.live.has(c[2]))) c[1].style.display = ''; });
+      shared.copies = [];
     }
     // a point of the old drawing of an arc taken to the new one: it goes with the segment it lies nearest to, at the
     // same side distance; along it, within 15 units of a segment's end it keeps its distance from that end (arrowheads,
     // rounded bends, a line's cut end), else its share of the segment (a mark midway, a line drawn in two pieces)
+    // a curved line (a QuadCurveEdge, drawn by yrender quadLine): a point of the drawing is found on the curve at rest
+    // and put on the curve as it is now by its distance along it between the two tips (where the curve first meets
+    // each end's shape, as yrender cuts it): within 15 units of a tip at the same distance from it (an arrowhead, the
+    // line cut 12 units along for it, an end's mark), between the two stretched evenly, as followRing on a circle; the
+    // control points' polygon (follow) would bend the drawn curve at the old bend points, and the place u on a piece
+    // alone moves a cut end under its head or short of it where the drag stretches the curve near its end. Null for a
+    // line that is not curved
+    function followCurve(k, pp) {
+      var pl = edges2[k].path && edges2[k].path.parentNode, Y = window.yrender;
+      if (!pl || pl.localName !== 'QuadCurveEdge' || !edges2[k].pts.length || !Y || !Y.quads || !Y.quadLine) return null;
+      var s0 = pl.getAttribute('straightness'), s = s0 === null ? 0.1 : parseFloat(s0) || 0;
+      var ro = line(k, restBox, restPt, null, true), rn = line(k, null, null, pp, true);
+      if (!ro || !rn || ro.length !== rn.length) return null;
+      var e = edges2[k], mine = pp && pp.to && pp.k === k;
+      var sN = mine && !pp.end && pp.n2 != null ? pp.n2 : e.s, tN = mine && pp.end && pp.n2 != null ? pp.n2 : e.t;
+      var Po = Y.quadLine(ro, s), Pn = Y.quadLine(rn, s);
+      if (Po.length < 2 || Pn.length < 2) return null;
+      var cum = function (P) { var c = [0]; for (var i = 1; i < P.length; i++) c.push(c[i - 1] + Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1])); return c; };
+      var Co = cum(Po), Cn = cum(Pn);
+      var proj = function (P, C, p) {   // the curve's point nearest p: its distance along the curve, the point
+        var best = { d: Infinity };
+        for (var i = 1; i < P.length; i++) {
+          var a = P[i - 1], b = P[i], v = [b[0] - a[0], b[1] - a[1]], L = v[0] * v[0] + v[1] * v[1];
+          var t = L ? Math.max(0, Math.min(1, ((p[0] - a[0]) * v[0] + (p[1] - a[1]) * v[1]) / L)) : 0, c = [a[0] + t * v[0], a[1] + t * v[1]], d = Math.hypot(c[0] - p[0], c[1] - p[1]);
+          if (d < best.d) best = { d: d, s: C[i - 1] + t * (C[i] - C[i - 1]), c: c };
+        }
+        return best;
+      };
+      var pointAt = function (P, C, x) {   // the point x units along the curve (before its start or past its end: along the end piece)
+        var i = 1;
+        while (i < P.length - 1 && C[i] < x) i++;
+        var a = P[i - 1], b = P[i], L = C[i] - C[i - 1], t = L ? (x - C[i - 1]) / L : 0;
+        return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+      };
+      // each end's tip, its distance along the curve: the end itself when it lies outside its shape and so do the pieces
+      // next to it, else where the curve, coming from the other end, first meets the shape (yrender drops the pieces
+      // inside the end's node next to the end before its cut: a port inside the shape, or on its outline with a straight
+      // end piece run through the node)
+      var tipAt = function (P, C, n, b, still, end) {
+        var R = null, N = P.length;
+        try { R = rimOf(n, b, still); } catch (x) {}
+        var cx = b[0] + b[2] / 2, cy = b[1] + b[3] / 2, inn = function (q) { return !!R && inRim(R, [q[0] - cx, q[1] - cy]); };
+        var I = function (j) { return end ? N - 1 - j : j; }, from = inn(P[I(0)]) ? 1 : N > 2 && inn(P[I(1)]) ? 2 : 0;
+        if (!from) return end ? C[N - 1] : 0;
+        for (var j = from; j < N && inn(P[I(j)]); j++);
+        if (j === N) return null;
+        var a = C[I(j - 1)], z = C[I(j)];
+        for (var r = 0; r < 24; r++) { var m = (a + z) / 2; if (inn(pointAt(P, C, m))) a = m; else z = m; }
+        return (a + z) / 2;
+      };
+      var ao = tipAt(Po, Co, e.s, restBox(e.s), true, false), zo = tipAt(Po, Co, e.t, restBox(e.t), true, true);
+      var an = tipAt(Pn, Cn, sN, bx(sN), false, false), zn = tipAt(Pn, Cn, tN, bx(tN), false, true);
+      if (ao === null || zo === null || an === null || zn === null) return null;
+      var Lo = zo - ao, Ln = zn - an;
+      if (Lo <= 1e-6 || Ln <= 1e-6) return null;
+      var E = Math.min(15, 0.49 * Math.min(Lo, Ln));
+      var to = function (x) { var t = x - ao; return an + (t <= E ? t : t >= Lo - E ? Ln - (Lo - t) : E + (t - E) * (Ln - 2 * E) / (Lo - 2 * E)); };
+      var ends = follow([ro[0], ro[ro.length - 1]], [rn[0], rn[rn.length - 1]]);
+      var F = function (p) {
+        var q = proj(Po, Co, p);
+        if (q.d > 1) return ends(p);   // off the curve (a mark beside it): with the line's ends
+        var c1 = pointAt(Pn, Cn, to(q.s));
+        return [c1[0] + p[0] - q.c[0], c1[1] + p[1] - q.c[1]];
+      };
+      // what endShape carries a head with: each tip and the point 12 units along from it (the head's chord, as yrender
+      // points a head on a curve), so it sits on the curve's end as the drop draws it
+      var hd = function (P, C, a, z) { return [pointAt(P, C, a), pointAt(P, C, a + 12), pointAt(P, C, z - 12), pointAt(P, C, z)]; };
+      F.o = hd(Po, Co, ao, zo); F.n = hd(Pn, Cn, an, zn);
+      return F;
+    }
+    // a circle's own line (yrender rings: drawn along its circle between two members) during a drag: its circle c, the way
+    // round it runs at rest (sg), its sweep at rest (d0, from a0) and now (bw, from b0), the angles read from the line's
+    // ends at rest and now. Null for any other line, and for one let go by a part (drawn straight, core.js line)
+    function ringWay(k, pp) {
+      var e = edges2[k], Y = window.yrender;
+      if (!Y || !Y.ringLine || (drag && shared.loose && shared.loose.has(e.id))) return null;
+      var Ls = ringsOf(k);
+      if (!Ls.length) return null;
+      var ro = line(k, restBox, restPt, null, true), rn = line(k, null, null, pp, true);
+      if (!ro || !rn) return null;
+      var arc = Y.ringLine(Ls, nodes2[e.s].id, nodes2[e.t].id, ro);
+      if (!arc || arc.length < 2) return null;
+      var TAU = 2 * Math.PI, last = arc[arc.length - 1], c = Ls.filter(function (q) { return Math.abs(Math.hypot(arc[0][0] - q.x, arc[0][1] - q.y) - q.r) < 0.5 && Math.abs(Math.hypot(last[0] - q.x, last[1] - q.y) - q.r) < 0.5; })[0];
+      if (!c) return null;
+      var sa = shared.ringAs && c.id && shared.ringAs[c.id], cn = sa ? { x: sa[0], y: sa[1], r: sa[2] } : c;   // a circle carried or fitted again by the drag (circles.js depPose): the line drawn on it where it is shown
+      var ang = function (q) { return Math.atan2(q[1] - c.y, q[0] - c.x); }, angN = function (q) { return Math.atan2(q[1] - cn.y, q[0] - cn.x); }, d0 = 0;
+      for (var i = 1; i < arc.length; i++) { var t = ang(arc[i]) - ang(arc[i - 1]); d0 += Math.atan2(Math.sin(t), Math.cos(t)); }   // the sweep at rest, its sign the way round
+      var sg = d0 < 0 ? -1 : 1, b0 = angN(rn[0]), bw = (((angN(rn[rn.length - 1]) - b0) * sg) % TAU + TAU) % TAU;   // the sweep now, the same way round
+      if (Math.abs(d0) * c.r < 1e-6 || bw * c.r < 1e-6) return null;
+      return { c: c, cn: cn, sg: sg, a0: ang(arc[0]), d0: Math.abs(d0), b0: b0, bw: bw, ang: ang };
+    }
+    // its one point while a drag runs (drawing.js yLines): on the circle midway along the line as it is now, so the
+    // renderer draws it along the circle the way it ran at rest, whatever bend points the file holds (none on the rail)
+    function ringMid(k, pp) {
+      var R = ringWay(k, pp);
+      if (!R) return null;
+      var a = R.b0 + R.sg * R.bw / 2;
+      return [R.cn.x + R.cn.r * Math.cos(a), R.cn.y + R.cn.r * Math.sin(a)];
+    }
+    // a point of its drawing at rest taken along the circle (fullLines, where the renderer does not draw the drag): within
+    // E of each end, along the circle, a point turns round the centre with its end (an arrowhead or an end's mark keeps
+    // its shape and its place at the node, the circle being the same); between, the arc stretched evenly
+    function followRing(k, pp) {
+      var R = ringWay(k, pp);
+      if (!R) return null;
+      var TAU = 2 * Math.PI, c = R.c, Lo = R.d0 * c.r, Ln = R.bw * R.cn.r, E = Math.min(60, 0.49 * Math.min(Lo, Ln)), k1 = R.cn.r / c.r;   // k1: the circle as shown against at rest (a dependent fitted again)
+      return function (p) {
+        var t = (((R.ang(p) - R.a0) * R.sg) % TAU + TAU) % TAU, w = Math.hypot(p[0] - c.x, p[1] - c.y);
+        if (t > R.d0 && t - R.d0 > (TAU - R.d0) / 2) t -= TAU;   // past the start, not past the end
+        var x = t * c.r, x1 = x <= E ? x : x >= Lo - E ? Ln - (Lo - x) : E + (x - E) * (Ln - 2 * E) / (Lo - 2 * E), a = R.b0 + R.sg * x1 / R.cn.r;
+        return [R.cn.x + w * k1 * Math.cos(a), R.cn.y + w * k1 * Math.sin(a)];
+      };
+    }
     function follow(o, n) {
       var seg = [];
       for (var i = 1; i < o.length; i++) {
@@ -209,12 +330,13 @@
         if (!gs) return;
         var o = line(k, restBox, restPt), n = line(k, null, null, pp);
         if (!o || !n) return;
-        var F0 = follow(o, n), pair = function (str, closed) {   // every x y of an attribute taken along, an end's shape whole
-          if (!closed) str = withBends(str, o.slice(1, -1));
+        var plain = drag && shared.loose && shared.loose.has(e.id) ? 'M' + f1(n[0][0]) + ' ' + f1(n[0][1]) + 'L' + f1(n[n.length - 1][0]) + ' ' + f1(n[n.length - 1][1]) : null;   // let go by a part (circles.js): the line itself straight, its ends' shapes taken along
+        var Fr = !plain && followRing(k, pp), Fq = !Fr && followCurve(k, pp), F0 = Fr || Fq || follow(o, n), oE = Fq && Fq.o || o, nE = Fq && Fq.n || n, pair = function (str, closed) {   // every x y of an attribute taken along, an end's shape whole (along its circle: turned with its end, followRing)
+          if (!closed && !Fq && !Fr) str = withBends(str, o.slice(1, -1));
           var v = str.match(/-?[\d.]+(?:e-?\d+)?/g) || [], k2 = 0, P = [];
           for (var i = 0; i + 1 < v.length; i += 2) P.push([+v[i], +v[i + 1]]);
           var c = P.reduce(function (s, q) { return [s[0] + q[0] / P.length, s[1] + q[1] / P.length]; }, [0, 0]);
-          var F = (P.length && endShape(o, n, c, closed ? null : P)) || F0;
+          var F = (!Fr && P.length && endShape(oE, nE, c, closed ? null : P)) || F0;
           return str.replace(/-?[\d.]+(?:e-?\d+)?/g, function (m) {
             var j = k2++; if (j % 2) return f1(F([+v[j - 1], +v[j]])[1]); return f1(F([+v[j], +v[j + 1]])[0]);
           });
@@ -223,16 +345,16 @@
           g.style.display = 'none';
           var c = g.cloneNode(true);
           c.removeAttribute('data-e'); c.style.display = ''; c.classList.add('m2-ed-copy');
-          g.parentNode.insertBefore(c, g.nextSibling); copies.push([c, g, k]);
+          g.parentNode.insertBefore(c, g.nextSibling); shared.copies.push([c, g, k]);
           c.querySelectorAll('*').forEach(function (el) {
             var nm = el.localName;
             if ((nm === 'polyline' || nm === 'polygon') && !el.getAttribute('transform')) el.setAttribute('points', pair(el.getAttribute('points') || '', nm === 'polygon'));
-            else if (nm === 'path' && !el.getAttribute('transform') && /^[MLQCZ\s\d.,e-]*$/.test(el.getAttribute('d') || '')) el.setAttribute('d', pair(el.getAttribute('d'), /Z\s*$/i.test(el.getAttribute('d'))));
+            else if (nm === 'path' && !el.getAttribute('transform') && /^[MLQCZ\s\d.,e-]*$/.test(el.getAttribute('d') || '')) el.setAttribute('d', plain && !/Z\s*$/i.test(el.getAttribute('d')) ? plain : pair(el.getAttribute('d'), /Z\s*$/i.test(el.getAttribute('d'))));
             else if (nm === 'line') { var q1 = F([+el.getAttribute('x1'), +el.getAttribute('y1')]), q2 = F([+el.getAttribute('x2'), +el.getAttribute('y2')]);
               el.setAttribute('x1', f1(q1[0])); el.setAttribute('y1', f1(q1[1])); el.setAttribute('x2', f1(q2[0])); el.setAttribute('y2', f1(q2[1])); }
             else if (nm !== 'g' && nm !== 'title' && nm !== 'tspan') {   // anything else (a circle, a rect, a text) moved by its centre
               var b; try { b = el.getBBox(); } catch (x) { return; }
-              var m = [b.x + b.width / 2, b.y + b.height / 2], q = (nm !== 'text' && endShape(o, n, m) || F)(m);
+              var m = [b.x + b.width / 2, b.y + b.height / 2], q = (nm !== 'text' && !Fr && endShape(oE, nE, m) || F)(m);
               el.setAttribute('transform', 'translate(' + f1(q[0] - m[0]) + ' ' + f1(q[1] - m[1]) + ')' + (el.getAttribute('transform') ? ' ' + el.getAttribute('transform') : ''));
             }
           });
@@ -243,14 +365,14 @@
     // CellDesigner reaction by the drop's code), else copies of the renderer's groups (fullLines); before the
     // editor's own drawing is in the page, plain lines into out. Returns the port being dragged, if any
     function liveLines(out) {
-      var pk0 = drag && drag.port && drag.port.to ? drag.port : null, lk = new Set(live || []);
+      var pk0 = drag && drag.port && drag.port.to ? drag.port : null, lk = new Set(shared.live || []);
       // an end over another node is drawn as the drop will draw it (a format's lines() with the new end); an end over
       // nothing follows as a copy, its glyph following its segment as at its node (one straight reaction, no kink)
       var free = pk0 && pk0.free;
-      if (pk0) { liveFmt().glyphs(new Set(), new Set(), null, pk0); (live || []).forEach(function (k) { lk.add(k); }); lk.add(pk0.k); }
-      if (gE) { if (!frozen) { if (lk.size) { if (free || !liveFmt().lines(lk, pk0)) fullLines(lk, pk0); } else dropCopies(); } }
+      if (pk0) { liveFmt().glyphs(new Set(), new Set(), null, pk0); (shared.live || []).forEach(function (k) { lk.add(k); }); lk.add(pk0.k); }
+      if (gE) { if (!shared.frozen) { if (lk.size) { if (free || !liveFmt().lines(lk, pk0)) fullLines(lk, pk0); } else dropCopies(); } }
       else lk.forEach(function (k) {
-        var pts = line(k, null, null, pk0);
+        var pts = curved(k, null, null, pk0) || line(k, null, null, pk0);
         if (pts) out.push('<path class="m2-ed-live" stroke-width="' + f1(V.z) + '" d="' + livePath(pts, edges2[k].smooth) + '"/>');
       });
       return pk0;
@@ -261,23 +383,22 @@
     // CellDesigner: drawn by cdrender's own code (its holders, liveFmt)
     function liveDraw(skip) {
       if (!gN) return;
-      if (liveOrig) Object.keys(liveOrig).forEach(function (i) { if (!liveC || !liveC[i]) undraw(+i); });
-      if (!liveC) return;
-      liveOrig = liveOrig || {};
+      if (shared.liveOrig) Object.keys(shared.liveOrig).forEach(function (i) { if (!shared.liveC || !shared.liveC[i]) undraw(+i); });
+      if (!shared.liveC) return;
+      shared.liveOrig = shared.liveOrig || {};
       skip = skip || [];
       // a holder whose group still carries the keys' shift (its file box already moved, the map not drawn again) is left
       // as it is: drawn at its live box inside that shift it would show moved twice
-      var ks = Object.keys(liveC).map(Number).filter(function (i) {
+      var ks = Object.keys(shared.liveC).map(Number).filter(function (i) {
         var n = nodes2[i], g = gN[n.id];
-        return g && skip.indexOf(i) < 0 && (n.comp || n.shape.kind === 'Complex') && (liveOrig[i] || !g.getAttribute('transform'));
+        return g && skip.indexOf(i) < 0 && (n.comp || n.shape.kind === 'Complex') && (shared.liveOrig[i] || !g.getAttribute('transform'));
       });
       if (liveFmt().holders) { liveFmt().holders(ks); return; }
       ks.forEach(function (i) {
-        if (!liveOrig[i]) liveOrig[i] = liveRec(i);
-        if (liveOrig[i]) livePut(liveOrig[i], liveC[i]);
+        if (!shared.liveOrig[i]) shared.liveOrig[i] = liveRec(i);
+        if (shared.liveOrig[i]) livePut(shared.liveOrig[i], shared.liveC[i]);
       });
     }
-    var sizeRec = null;   // the node drawn live while it is resized: its parts and how they were
     // a node drawn at another box during a drag, on the picture itself until the renderer draws the map again: a node
     // resized by its handles (sizeLive) and the holders growing round a move (liveDraw) alike. liveRec(i) reads what node
     // i draws: its shape (two for a multimer), its state variables and units of information (kept at their place on its
@@ -291,7 +412,7 @@
         var parts = svParts(i, q); parts.forEach(function (el) { seen.add(el); });
         return { parts: parts, r: [(q[1][0] - b[0]) / b[2] - 0.5, (q[1][1] - b[1]) / b[3] - 0.5], c: q[1] };
       });
-      var shapes = [], kids = Array.prototype.filter.call(first.children, function (el) { return !el.classList.contains('m2-ed-dark'); });
+      var shapes = [], kids = Array.prototype.slice.call(first.children);
       for (var k = 0; k < kids.length && kids[k].localName === 'path' && !seen.has(kids[k]); k++) if (/[Zz]\s*$/.test(kids[k].getAttribute('d') || '')) shapes.push(kids[k]);   // the shape first (two for a multimer); an open path among them (a process's or gate's antenna sticks, drawn first) left as it is
       var R = { i: i, b: b, shapes: shapes, svs: svs, texts: kids.filter(function (el) { return el.localName === 'text' && !seen.has(el); }), was: new Map() };
       shapes.concat(R.texts).forEach(function (el) { R.was.set(el, [el.getAttribute('d'), el.getAttribute('transform')]); });
@@ -321,11 +442,33 @@
     }
     function sizeLive(i, nb) {   // a format's own drawing where it has one (liveFmt's size: (i, box, record) -> record), else the parts reshaped
       var own = liveFmt().size;
-      if (!sizeRec || sizeRec.i !== i) { sizeOff(); sizeRec = own ? own(i, null, null) : liveRec(i); }
-      if (sizeRec) { if (own) own(i, nb, sizeRec); else livePut(sizeRec, nb); }
+      if (!shared.sizeRec || shared.sizeRec.i !== i) { sizeOff(); shared.sizeRec = own ? own(i, null, null) : liveRec(i); }
+      if (shared.sizeRec) { if (own) own(i, nb, shared.sizeRec); else livePut(shared.sizeRec, nb); }
     }
-    function sizeOff() {   // the node drawn as the renderer drew it
-      if (!sizeRec) return;
-      liveBack(sizeRec);
-      sizeRec = null;
+    // a submap being resized: its terminals shown on its new border as the drop puts them (create.js livePose, termsFix),
+    // their lines drawn live to them
+    function poseSize(i, box) {
+      poseBack();
+      if (!gN) return;
+      shared.live = shared.live || new Set();
+      posed({ n: new Set(), p: new Set(), dx: 0, dy: 0 }, { i: i, box: box });
+      if (shared.poseNow) shared.sizePosed = true;
     }
+    // nodes posed with nothing moved by the drag itself (a circle dragged: its members, riders and lines shown as its
+    // drop puts them, circles.js circPose): true when something is posed
+    function poseNodes() {
+      poseBack();
+      if (!gN) return false;
+      shared.live = shared.live || new Set();
+      posed({ n: new Set(), p: new Set(), dx: 0, dy: 0 });
+      return !!shared.poseNow;
+    }
+    function sizeOff() {   // the node drawn as the renderer drew it, its terminals posed during the resize too
+      if (shared.sizePosed) { shared.sizePosed = false; unshift(); }
+      if (!shared.sizeRec) return;
+      liveBack(shared.sizeRec);
+      shared.sizeRec = null;
+    }
+
+    export function __start() { __run2(); }   // the part's statements, in their order
+    export { bx, dropCopies, ringMid, keyShift, liveFit, liveLines, liveOff, livePose, picOff, poseNodes, posePort, poseSize, restBox, restPt, shift, sizeLive, sizeOff, toPic, unshift };
