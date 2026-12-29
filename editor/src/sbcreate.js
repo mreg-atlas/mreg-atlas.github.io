@@ -1,7 +1,7 @@
 import { shared, V } from './state.js';
 import { at, boxOf, commit, edgeAt, edges2, f1, hit, holds, ownCursors, fmt, grown, map, nodes2, on, paint, parse, realizerOf, refit, render, roomy, setBoxes, setText, srcEd, warn } from './core.js';
 import { sbJs } from './engines.js';
-import { isSb, sbClasses, sbImages, sbImagesNow, sbKind, sbO } from './sbgn.js';
+import { isSb, sbClasses, sbImages, sbImagesNow, sbKind, sbNow, sbO } from './sbgn.js';
 import { afUnitAt, countOff, multiOk, picChoose, picDims, picFitBox, svIcons, textsOf, tool, annItem, colsPick, confettiLine, confettiOne, confettiPick, confettiSquares, DEF_KEY, defOf, defsKept, EXTRA, field, freeId, hasMulti, hex, HUB_KINDS, idOwn, isMade, keepLook, keepMapChoice, keepSel, lookKey, mapCols, nameOf, origAll, palDrop, palId, propNode, propNodes, props, stdLetters, stdScale, styleRow, SV, svAddTo, svClash, svHold, svIconsOn, svIdx, svList, svOnly, svPt, svAt, svQ, svR, svSettle, svTwin, svVar, tagTurnT, termScaled, termsFix, UI } from './create.js';
 import { liveOff, sizeOff } from './live.js';
 
@@ -23,7 +23,7 @@ import { liveOff, sizeOff } from './live.js';
     PF_SB = { sizable: sbSizable, size: sbSetSize, node: sbNode, set: sbSet, def: sbDef, ends: sbEnds, hub: function (i) { return !!hubGroup(i); },
       rx: { of: sbRxOf, set: function (pid, on) { return sbReversible(pid, on, true); }, withNode: true, all: sbRxAll, setAll: function (pids, on) { return sbReversibleAll(pids, on, true); } },
       refs: { of: sbRefsOf, set: sbRefsSet },   // a process's references (Properties, References)
-      ids: { of: sbIdsOf, set: sbIdsSet },   // an entity's or a compartment's identifiers (Properties, Identifiers)
+      ids: { of: sbIdsOf, set: sbIdsSet, items: sbAnnItems, procs: sbAnnProcs, writeAll: sbAnnWrite },   // an entity's or a compartment's identifiers (Properties, Identifiers)
       line: { colour: sbLineColour, set: sbLineSet, width: function (k) { return sbJs.widthOf(sbEdgeEl(k)); }, setWidth: sbLineWidth, ports: true,   // a line's colour, width and its ports' rows (edgeShow, edgeSet)
         count: sbCount, setCount: function (k, v) { return sbLineTo(k, sbJs.recount(shared.text, edges2[k].id, v)); },   // a consumption's or production's cardinality
         many: sbLinesSet },   // several lines' colour, width or cardinality (linesSet)
@@ -36,7 +36,7 @@ import { liveOff, sizeOff } from './live.js';
         var r = realizerOf(nodes2[i].el), o = sbJs.lookOf(r), wf = field('way');
         if (wf) { wf.disabled = nodes2[i].sub != null; wf.title = wf.disabled ? 'Set by the side of the submap the terminal sits on' : ''; }
         var an = hubGroup(i) ? sbAnts()[nodes2[i].id] : null;   // read only for a process or gate (every antenna in one reading of the text)
-        return { pic: sbPicLook(i), label: nameOf(i), font: o.font, fill: o.fill ? o.fill.slice(0, 7).toLowerCase() : '', line: (o.line || '#000000').slice(0, 7).toLowerCase(), width: o.width, multimer: o.multimer, tcol: (o.text || '#000000').slice(0, 7).toLowerCase(), bold: !!o.bold, way: (sbJs.wayOfR && sbJs.wayOfR(r)) || 'right', shape: sbJs.ovalOfR && sbJs.ovalOfR(r) ? 'Oval' : 'Rectangle', ant: an == null ? '' : an };
+        return { pic: sbPicLook(i), label: nameOf(i), font: o.font, fill: o.fill ? o.fill.slice(0, 7).toLowerCase() : '', line: (o.line || '#000000').slice(0, 7).toLowerCase(), width: o.width, multimer: o.multimer, mcount: sbMultiCount(i, o.multimer), tcol: (o.text || '#000000').slice(0, 7).toLowerCase(), bold: !!o.bold, way: (sbJs.wayOfR && sbJs.wayOfR(r)) || 'right', shape: sbJs.ovalOfR && sbJs.ovalOfR(r) ? 'Oval' : 'Rectangle', ant: an == null ? '' : an };
       } };
     }
     // the SBGN-ML palette on: an SBGN-ML map in Full editing (a CellDesigner map's: cdPal, cdcreate.js)
@@ -141,6 +141,7 @@ import { liveOff, sizeOff } from './live.js';
       if (k === 'font' && sbJs.GLT.test(c)) return false;   // AND, OR and NOT: their letters' size (sbgn_edit writes it as the gate's own font-size)
       if (k === 'label' || k === 'font' || k === 'tcol' || k === 'bold') return !sbJs.NAMED.test(c);   // a name's size, colour and bold where there is a name
       if (k === 'multimer') return !multiOk(i);   // as the menu's Make multimer
+      if (k === 'mcount') return !multiOk(i);   // the count beside it (N:n), for the same kinds
       if (k === 'ant') return !hubGroup(i) || sbAnts()[nodes2[i].id] == null;   // a process's or gate's antenna, once it has ports
       if (k === 'pic') return !sbPicAble(i);   // an image on an entity pool, a complex, a compartment, a phenotype, a submap
       if (EXTRA.indexOf(k) >= 0) return true;   // another format's own rows (propRows)
@@ -163,12 +164,39 @@ import { liveOff, sizeOff } from './live.js';
         shared.selE = []; edges2.forEach(function (q, k) { if (se.indexOf(q.id) >= 0) shared.selE.push(k); });
       } });
     }
+    // a multimer's count (Properties' Count): its unit of information N:n (SBGN's cardinality, as yEd's maps keep it beside
+    // mcount 2); a single glyph 1, a multimer without a count empty. Typed: 1 makes it single (its N:x units with it, as
+    // Make macromolecule), 2 to 99 makes it a multimer whose first N:x unit says the count, added where it has none;
+    // emptied, its N:x units go and it stays a multimer (SBGN's count is optional); one undo step for every node
+    function sbMultiCount(i, multi) {
+      if (!multi) return '1';
+      var u = svList(i).filter(function (q) { return q[3] === UI; }).map(function (q) { return /^N:\s*(\d+)$/.exec(q[0]); }).filter(Boolean)[0];
+      return u ? u[1] : '';
+    }
+    function sbMultiCountSet(v, is) {
+      var n = String(v).trim() === '' ? 0 : parseFloat(v), t2 = shared.text, ids = is.map(function (i) { return nodes2[i].id; }), added = [];
+      if (!isFinite(n)) return false;
+      n = n && Math.min(Math.max(Math.round(n), 1), 99);
+      is.forEach(function (i, x) {
+        var id = ids[x], multi = sbJs.lookOf(realizerOf(nodes2[i].el)).multimer;
+        if (n === 1) { if (multi) { t2 = sbJs.multimer(t2, id, false, sbO()); t2 = countOff(t2, i); } return; }
+        if (!n) { if (multi) t2 = countOff(t2, i); return; }
+        if (!multi) t2 = sbJs.multimer(t2, id, true, sbO());
+        var js = svList(i).filter(function (q) { return q[3] === UI; }).map(function (q, j) { return /^N:\s*\d*$/.test(q[0]) ? j : -1; }).filter(function (j) { return j >= 0; });
+        if (js.length) t2 = sbJs.unitValue(t2, id, js[0], 'N:' + n, sbO());
+        else { t2 = sbJs.unit(t2, id, 'N:' + n, sbO()); added.push(id); }
+      });
+      if (t2 === shared.text) return false;
+      var was = added.map(function (id) { return [id, boxOf(nodes2.findIndex(function (q) { return q.id === id; }))]; });
+      return commit(t2, { name: 'multimer count', ids: ids, quiet: true, reparse: true, then: function () { if (!shared.afSbgn) was.forEach(function (w) { if (svSettle(w[0], null)) svHold(w[0], w[1]); }); } });
+    }
     function sbSet(k, v, is) {   // every node of is given the value, one undo step; true when the text changed
       var ids = is.map(function (i) { return nodes2[i].id; }), t2 = shared.text;
       if (k === 'ant') {   // 1 to 200: the nearest, silently; the processes and gates of them, in one reading (sbgn_edit.fit)
         var L = parseFloat(v);
         return isFinite(L) && fitHubs(is.filter(function (i) { return hubGroup(i); }).map(function (i) { return { id: nodes2[i].id, ant: Math.min(Math.max(L, 1), 200) }; }));
       }
+      if (k === 'mcount') return sbMultiCountSet(v, is);
       ids.forEach(function (id) {
         if (k === 'label') t2 = sbJs.label(t2, id, v.replace(/[\r\n]+/g, ' '));
         else if (k === 'multimer') { t2 = sbJs.multimer(t2, id, v); if (!v) t2 = countOff(t2, is[ids.indexOf(id)]); }   // made single: its count (N:x) goes, as Make macromolecule; ticked: the count typed by Add unit of information
@@ -355,6 +383,58 @@ import { liveOff, sizeOff } from './live.js';
       if (sbIdsMemo[0] !== id || sbIdsMemo[1] !== shared.text || sbIdsMemo[2] !== base) { var L; try { L = sbJs.idsOf(shared.text, base, id); } catch (e) { L = null; } sbIdsMemo = [id, shared.text, base, L]; }
       if (!sbIdsMemo[3]) return null;
       return { id: id, kind: kind, title: 'Identifiers', items: sbIdsMemo[3].map(annItem) };
+    }
+    // Annotate's items (annotate.js), on an SBGN-ML map: every entity and compartment, or those of ids, a complex with
+    // its members (a selected complex brings them)
+    function sbAnnItems(ids) {
+      var base = shared.sb && shared.sb.base;
+      if (!sbJs || !sbJs.idsOf || !base || !/<([\w.-]+:)?sbgn[\s>]/.test(base.slice(0, 3000))) return [];
+      var cls = sbClasses(), kindOf = function (i) { var c = cls[nodes2[i].id] || ''; return /^complex( multimer)?$/.test(c) ? 'complex' : SB_ID_KIND[c]; };
+      var inside = function (i, c) { for (var u = nodes2[i].up; u != null; u = nodes2[u].up) if (u === c) return true; return false; };
+      var all = nodes2.map(function (n, i) { return i; }).filter(kindOf);
+      var want = ids ? all.filter(function (i) { return ids.indexOf(nodes2[i].id) >= 0 || all.some(function (c) { return ids.indexOf(nodes2[c].id) >= 0 && kindOf(c) === 'complex' && inside(i, c); }); }) : all;
+      return want.map(function (i) {
+        var id = nodes2[i].id, kind = kindOf(i), L; try { L = sbJs.idsOf(shared.text, base, id); } catch (e) { L = []; }
+        return { id: id, kind: kind, label: kind === 'complex' ? '' : nameOf(i), keys: L.map(function (x) { return x.key; }).filter(Boolean),
+          members: kind === 'complex' ? all.filter(function (m) { return inside(m, i); }).map(function (m) { return nodes2[m].id; }) : [] };
+      });
+    }
+    // the map's processes for layer 2 (annotate.js): a process's consumed and produced glyphs and the glyphs that
+    // catalyse, modulate or stimulate it, its ports read as the process itself
+    function sbAnnProcs() {
+      var base = shared.sb && shared.sb.base && isSb(shared.sb.base) ? sbNow() : null, D;   // the file with this session's arcs
+      if (!base || typeof DOMParser === 'undefined') return [];
+      try { D = new DOMParser().parseFromString(base, 'application/xml'); } catch (e) { return []; }
+      var own = {}, P = {}, out = [], PROC = /^(process|omitted process|uncertain process|association|dissociation)$/, CAT = /^(catalysis|modulation|stimulation|necessary stimulation)$/;
+      Array.prototype.forEach.call(D.getElementsByTagNameNS('*', 'glyph'), function (g) {
+        var id = g.getAttribute('id');
+        if (!PROC.test(g.getAttribute('class') || '')) return;
+        own[id] = id;
+        Array.prototype.forEach.call(g.childNodes, function (c) { if (c.localName === 'port' && c.getAttribute('id')) own[c.getAttribute('id')] = id; });
+      });
+      var at = function (id) { return P[id] || (P[id] = out[out.push({ ins: [], outs: [], cats: [] }) - 1]); };
+      Array.prototype.forEach.call(D.getElementsByTagNameNS('*', 'arc'), function (a) {
+        var c = a.getAttribute('class') || '', s = a.getAttribute('source'), t = a.getAttribute('target');
+        if (c === 'consumption' && own[t]) at(own[t]).ins.push(s);
+        else if (c === 'production' && own[s]) at(own[s]).outs.push(t);
+        else if (CAT.test(c) && own[t]) at(own[t]).cats.push(s);
+      });
+      return out;
+    }
+    function sbAnnWrite(list) {   // one step: each qualifier's own keys kept, the new ones after them, then the notes line
+      var t2 = shared.text;
+      list.forEach(function (w) {
+        var L = sbJs.idsOf(t2, shared.sb.base, w.id), hv = L.some(function (x) { return x.q === 'bqbiol:hasVersion' && idOwn(x.q, x.key); });
+        [[hv ? 'hasVersion' : 'is', w.is], ['isEncodedBy', w.encodedBy], ['hasProperty', w.property]].forEach(function (q) {
+          if (!q[1].length) return;
+          var mine = L.filter(function (x) { return x.q === 'bqbiol:' + q[0] && idOwn(x.q, x.key); }).map(function (x) { return x.key; });
+          t2 = sbJs.setIds(t2, w.id, mine.concat(q[1].filter(function (k) { return mine.indexOf(k) < 0; })), undefined, q[0]);
+        });
+        t2 = sbJs.noteLine(t2, w.id, 'Annotated automatically:', w.note);
+      });
+      if (t2 === shared.text) return false;
+      var sel = shared.selN.map(function (k) { return nodes2[k].id; });
+      return commit(t2, { name: 'annotated', ids: list.map(function (w) { return w.id; }), sel: sel, selE: [] });
     }
     function sbIdsSet(id, add, del, name) {   // the glyph's own (any db:id under bqbiol:is) less del, with add; name: its label set in the same step
       var L = sbJs.idsOf(shared.text, shared.sb.base, id), t2 = shared.text;   // a family's members under bqbiol:hasVersion: a new one goes with them
@@ -759,7 +839,7 @@ import { liveOff, sizeOff } from './live.js';
       if (document.activeElement !== cf && cf.value !== rgb) cf.value = rgb;
       if (document.activeElement !== ct && ct.value !== tr) ct.value = tr;
       var sw = (rgb || '#BDBDBD').toLowerCase();   // the swatch: the default grey when empty
-      if (document.activeElement !== cp && cp.value !== sw) cp.value = sw;
+      if (!cp.hasAttribute('data-choosing') && cp.value !== sw) cp.value = sw;
     }
     function sbNotationSet(k, on) {   // k: association, clones, strict-sbgn, pd-only or cd-compatible; the file's choice and every glyph it changes, one undo step
       var sb = shared.sb, s = srcEd(), b2, t2, lim = k === 'strict-sbgn' || k === 'pd-only' || k === 'cd-compatible';   // a limit changes no glyph

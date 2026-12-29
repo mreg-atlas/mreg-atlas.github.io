@@ -1,4 +1,4 @@
-import { shared, V } from './state.js';
+import { shared, V, RK } from './state.js';
 import { ownClips, ownDo, ownAny, bendLocked, madeFix, twinsOf, G, GE, HANDLE, MODS, Y, asSpace, at, emptyClick, moving, movedIds, box, boxOf, changed, commit, complexHere, cutShape, doc, edges2, editing, f1, fmt, full, gE, gN, gridSet, grown, hit, holder, holderSize, holds, oneMeasure, hubEnd, hubPorts, inComplex, inRim, landBox, keyTake, kindWindow, landMarks, lateItem, layTool, map, moveFix, name, nodes2, num, on, origFromFolder, origToFolder, outlineD, overlap, ownMenus, ownSels, paint, parse, parseFix, quiet, rclick, realizerOf, refit, regroup, remember, render, rimOf, roleOf, roomy, setBoxes, setPort, setText, settle, shifted, site, srcEd, subItem, sx, sy, takes, toGrid, under, undo, unpush, warn, noteSay, x0, y0 } from './core.js';
 import { bx, livePose } from './live.js';
 import { GEO, sbO } from './sbgn.js';
@@ -7,6 +7,7 @@ import { sbJs } from './engines.js';
 import { CD_DEF_KEY, CD_GATE, PF_CD, cdClick, cdDeleteItem, cdFill, cdGateMarks, cdGhost, cdInfo, cdItems, cdKind, cdMake, cdNameDown, cdOverMarks, cdPal } from './cdcreate.js';
 import { origAll, origKeep, origGh, origPut } from './own.js';
 import NT from '../../renderers/converter/notation.js';   // the notation's kinds and rules table
+import { annotateItem } from './annotate.js';
 
     // ---------- making new things: the palette (editor/src/create.js) ----------
     // The full editor: entities taken from a palette in the Edit window, as in yEd and Newt. A click on
@@ -170,8 +171,9 @@ import NT from '../../renderers/converter/notation.js';   // the notation's kind
     // which set the palette shows: PD or AF, and AF's look, per map in this browser; a map not chosen yet
     // starts on what its file is (an Activity Flow file AF in the SBGN view, else PD)
     PAL_KEY = 'atlas-edit-palette', palSet = { lang: 'pd' };
+    RK.when(function () { [PAL_KEY, CHOICE_KEY || 'atlas-edit-map-choices'].forEach(function (k) { try { var t = localStorage.getItem(k), all = t && RK.in(JSON.parse(t) || {}); if (all && JSON.stringify(RK.out(all)) !== t) localStorage.setItem(k, JSON.stringify(RK.out(all))); } catch (e) {} }); });   // the palettes and the map choices under the IDs once the list is in
     }
-    function palStore() { try { return JSON.parse(localStorage.getItem(PAL_KEY)) || {}; } catch (e) { return {}; } }
+    function palStore() { try { return RK.in(JSON.parse(localStorage.getItem(PAL_KEY)) || {}); } catch (e) { return {}; } }   // each map's under its ID (rec.key), written so (rec.out)
     function palId() { return site && (site.id || site.path) || name || null; }   // the map edited (V.current is the editor's own entry then)
     function palFor() {   // the map's choice, else from its file
       var all = palStore(), id = palId(), k = id && all[id], af = sbFileAf();
@@ -179,9 +181,9 @@ import NT from '../../renderers/converter/notation.js';   // the notation's kind
       if (k && (k.lang === 'pd' || k.lang === 'af')) return { lang: af ? 'af' : k.lang, strict: k.strict === true, sbgn: k.sbgn === true, cdc: k.cdc != null ? k.cdc === true : nt().val.cdc };
       return { lang: af ? 'af' : 'pd', strict: !nt().val.rn, sbgn: nt().val.sbgn, cdc: nt().val.cdc };   // a map with no choice of its own: Settings, Notation, New maps start with
     }
-    function palKeep() { var all = palStore(), id = palId(); if (!id) return; all[id] = palSet; try { localStorage.setItem(PAL_KEY, JSON.stringify(all)); } catch (e) {} }
+    function palKeep() { var all = palStore(), id = palId(); if (!id) return; all[id] = palSet; try { localStorage.setItem(PAL_KEY, JSON.stringify(RK.out(all))); } catch (e) {} }
     function palSign(q) {
-      return '<button type="button" data-make="' + q[0] + '" title="' + q[1] + ((q[0] === 'and' || q[0] === 'or') && !noteSays('fan').refuse ? ', several lines out (experimental)' : '') + (ARCS[q[0]] ? ': drag from one node to another (click: once; double click: several)' : CD_GATE[q[0]] ? (/^(NOT|UNKNOWN)$/.test(CD_GATE[q[0]]) ? ': drag from the input to the reaction\u2019s square or the target species, or click one then the other' : ': click the inputs, then the reaction\u2019s square or the target species') + ' (double click: several)' : ' (click: once; double click: several)') + '" aria-label="' + q[1] + '" aria-pressed="false">' +
+      return '<button type="button" class="m2-ui-sign" data-make="' + q[0] + '" title="' + q[1] + ((q[0] === 'and' || q[0] === 'or') && !noteSays('fan').refuse ? ', several lines out (experimental)' : '') + (ARCS[q[0]] ? ': drag from one node to another (click: once; double click: several)' : CD_GATE[q[0]] ? (/^(NOT|UNKNOWN)$/.test(CD_GATE[q[0]]) ? ': drag from the input to the reaction\u2019s square or the target species, or click one then the other' : ': click the inputs, then the reaction\u2019s square or the target species') + ' (double click: several)' : ' (click: once; double click: several)') + '" aria-label="' + q[1] + '" aria-pressed="false">' +
         '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">' + q[2] + '</svg></button>';
     }
     // the one list in blocks: a group marked as starting a block (its third item, true) begins a new row, so the list reads
@@ -419,7 +421,7 @@ import NT from '../../renderers/converter/notation.js';   // the notation's kind
     // the view is the file's form (sbcreate.js sbFormAf): SBGN AF view on a file written as Activity Flow, the reduced
     // notation view on one written as Process Description (entities linked directly); a click turns the file (sbLookSet)
     function palLookNow() { return palViews() && sbFormAf() ? 'sbgn' : 'rn'; }
-    function palBtn(attr, title, sign) { return '<button type="button" ' + attr + ' title="' + title + '" aria-label="' + title + '" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">' + sign + '</svg></button>'; }
+    function palBtn(attr, title, sign) { return '<button type="button" class="m2-ui-sign" ' + attr + ' title="' + title + '" aria-label="' + title + '" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">' + sign + '</svg></button>'; }
     function palTab(lang, title, name) { return '<button type="button" role="tab" data-lang="' + lang + '" title="' + title + '" aria-label="' + title + '" aria-selected="false" tabindex="-1">' + name + '</button>'; }
     function palTabLine() { var t = pal.querySelector('.m2-ed-pnot'); if (t && V.tabLine && t.offsetWidth) V.tabLine(t); }   // redrawn when the open tab changes or the strip is shown or resized
     function palView(look, name, title) { return '<button type="button" role="radio" data-look="' + look + '" title="' + title + '" aria-label="' + title + '" aria-checked="false"><span class="m2-ed-radio" aria-hidden="true"></span>' + name + '</button>'; }
@@ -610,14 +612,14 @@ import NT from '../../renderers/converter/notation.js';   // the notation's kind
     CHOICE_KEY = 'atlas-edit-map-choices', choiceMemo = {};
     try { ['atlas-edit-style', 'atlas-edit-sb-colours', 'atlas-edit-cd-colours'].forEach(function (k) { localStorage.removeItem(k); }); } catch (e) {}
     }   // the earlier choices for every map at once
-    function choicesKept() { try { return JSON.parse(localStorage.getItem(CHOICE_KEY)) || {}; } catch (e) { return {}; } }
+    function choicesKept() { try { return RK.in(JSON.parse(localStorage.getItem(CHOICE_KEY)) || {}); } catch (e) { return {}; } }   // the same (rec.in)
     function mapChoice(what, ids) { var id = palId(), k = id && choicesKept()[id], v = k && k[what]; return ids.indexOf(v) >= 0 ? v : null; }
     function keepMapChoice(what, v) {
       var all = choicesKept(), id = palId();
       choiceMemo = {};
       if (!id) return;
       (all[id] = all[id] || {})[what] = v;
-      try { localStorage.setItem(CHOICE_KEY, JSON.stringify(all)); } catch (e) {}
+      try { localStorage.setItem(CHOICE_KEY, JSON.stringify(RK.out(all))); } catch (e) {}
     }
     // Original, Colours' first choice: the map's own colours. Taken (the format's colours(), by element) when another
     // choice is made while the map is in its own colours, kept per map in this browser and with the map on GitHub
@@ -801,7 +803,7 @@ import NT from '../../renderers/converter/notation.js';   // the notation's kind
         if (!id) return;
         all[id] = Object.assign({}, all[id]);
         all[id].sites = on;
-        try { localStorage.setItem(PAL_KEY, JSON.stringify(all)); } catch (e) {}
+        try { localStorage.setItem(PAL_KEY, JSON.stringify(RK.out(all))); } catch (e) {}
       });
     }
     var sitesHelp;
@@ -1462,7 +1464,7 @@ import NT from '../../renderers/converter/notation.js';   // the notation's kind
             return kindWindow(r, sbJs.ENTITIES.map(function (c) {
               return { name: c[0].toUpperCase() + c.slice(1), own: same && c === eb, go: function () { var t2 = shared.text; eids.forEach(function (x) { t2 = sbJs.entityKind(t2, x, c); }); commit(t2, { name: 'entity kind', sel: eids, quiet: true }); } };
             }), done);
-          })]);
+          })], annotateItem(PF_SB, eids, warn));
           eout.late = true;
           return eout;
         }
@@ -1475,7 +1477,7 @@ import NT from '../../renderers/converter/notation.js';   // the notation's kind
           return kindWindow(r, sbJs.ENTITIES.map(function (c) {
             return { name: c[0].toUpperCase() + c.slice(1), own: c === eb, go: function () { commit(sbJs.entityKind(shared.text, eid, c), { name: 'entity kind', sel: [eid], quiet: true }); } };
           }), done);
-        })]);
+        })], annotateItem(PF_SB, [eid], warn));
         if (multiOk(ek)) eout.push([emulti ? 'Make ' + eb : 'Make multimer', function () { makeMulti(eid, !emulti); }]);   // every kind with a multimer (as Properties' Multimer)
         eout.late = true;   // rarely used: after the common items, above Delete
         return eout;
@@ -1486,6 +1488,8 @@ import NT from '../../renderers/converter/notation.js';   // the notation's kind
       if (cx >= 0 && selMany(cx)) return null;   // its items place a state variable or unit, or type one in: one complex at a time
       if (cx >= 0) {   // a complex off its members: its icons as a macromolecule's (SBGN PD allows them, Newt writes them)
         var cxid = nodes2[cx].id, cxm = isMulti(cx), cxo = (cdcNo('state-variable-complex') ? [] : [['Add state variable', function () { makeState(P); }]]).concat([['Add unit of information', function () { makeUnit(cxid); }]]);   // CellDesigner's complex keeps no SBGN state variable
+        var cxa = annotateItem(PF_SB, [cxid], warn);   // with its members; before Make multimer, as on the other nodes
+        if (cxa) cxo.push(cxa);
         if (multiOk(cx)) cxo.push([cxm ? 'Make complex' : 'Make multimer', function () { makeMulti(cxid, !cxm); }]);   // a complex multimer: CellDesigner's complex homodimer too
         return cxo;
       }
@@ -1854,7 +1858,8 @@ import NT from '../../renderers/converter/notation.js';   // the notation's kind
       // drawing is there, not whether it has text: an empty glyph has no text to hide and would still get the filled box
       var hid = au0 != null ? Array.prototype.slice.call(gN && gN[id] ? gN[id].querySelectorAll('text.m2-af-ut') : []) : textsOf(i, j);
       hid.forEach(function (el) { el.style.visibility = 'hidden'; });
-      inp.style.background = gN && gN[nodes2[i].id] ? 'transparent' : !sv && fl && fl.getAttribute('hasColor') !== 'false' && fl.getAttribute('color') ? fl.getAttribute('color').slice(0, 7) : '#fff';
+      var drawn = !!(gN && gN[nodes2[i].id]);   // the editor's own drawing in the page: the field stays transparent
+      inp.style.background = drawn ? 'transparent' : !sv && fl && fl.getAttribute('hasColor') !== 'false' && fl.getAttribute('color') ? fl.getAttribute('color').slice(0, 7) : '#fff';
       inp.style.color = lab && lab.getAttribute('textColor') || '#000';
       if (shared.cdPend && sv && !sv[0]) { inp.style.background = '#fff'; inp.style.border = '1px solid #000'; }   // a CellDesigner icon not in the file yet: nothing drawn under the field
       var grow = unit || (!!sv && sv[3] === SS);   // a new CellDesigner structural state grows too (cdrender: its text and 12 a side)
@@ -1866,8 +1871,22 @@ import NT from '../../renderers/converter/notation.js';   // the notation's kind
         inp.style.background = '#fff'; inp.style.boxSizing = 'border-box'; inp.style.padding = '0';
         shapesOf(i, j).forEach(function (el) { el.style.visibility = 'hidden'; hid.push(el); });
       }
+      // a name longer than its glyph: the field grows with the text round the glyph's middle (from its left where the
+      // name is drawn from there), so every letter stays in view while typed; back to the glyph when the text fits again.
+      // Transparent past the glyph too (the owner's word: no box over the shape, the text simply runs past it, as it is
+      // drawn after Enter), the letters in a thin white halo; white with a frame only where the field is filled anyway (the editor's drawing not yet in the page)
+      var nm0 = !sv ? at0.slice() : null, bg0 = inp.style.background, cv = !sv && document.createElement('canvas').getContext('2d');
       var place = function () {   // at the glyph in the map's units: again after every zoom or pan (paint), so a pinch keeps it on its glyph
         var st = inp.style, n = inp.value.length;
+        if (nm0) {
+          var cs = getComputedStyle(inp);
+          cv.font = cs.fontStyle + ' ' + cs.fontWeight + ' ' + fs + 'px ' + cs.fontFamily;
+          var tw = Math.ceil(cv.measureText(inp.value).width) + fs + (padL || 0), wide = tw > nm0[2];
+          at0[2] = wide ? tw : nm0[2];
+          at0[0] = !wide || padL != null ? nm0[0] : nm0[0] + nm0[2] / 2 - tw / 2;
+          var clear = drawn && !own; st.background = wide && !clear ? '#fff' : bg0; st.boxShadow = wide && !clear ? '0 0 0 1px #999' : '';
+          var hz = Math.max(1, 1.5 * V.z); st.textShadow = wide && clear ? '0 0 ' + hz + 'px #fff, 0 0 ' + hz + 'px #fff, 0 0 ' + 2 * hz + 'px #fff' : '';   // a white halo round the letters only, so a line or a neighbour's name under them does not blur them
+        }
         if (grow) {   // a unit of information grows with its text round its centre, as the converter sizes it (5.4 a character, 8 more)
           var cx = at0[0] + at0[2] / 2, uw = !own ? Math.max(at0[2], Math.ceil(n * 5.4 + (unit ? 8 : 24)) + 4)
             : unit ? Math.ceil(Math.max(n, 3) * 5.4 * ik + 8 * ik) : n <= 2 ? 18 * ik : Math.ceil(n * 5.4 * ik + 12 * ik);
@@ -1878,9 +1897,9 @@ import NT from '../../renderers/converter/notation.js';   // the notation's kind
         if (sv && !unit) st.borderRadius = at0[3] * V.z / 2 + 'px';
         if (padL != null) { st.textAlign = 'left'; st.paddingLeft = padL * V.z + 'px'; }
       };
-      if (grow) inp.addEventListener('input', place);
-      place();
+      if (grow || nm0) inp.addEventListener('input', place);
       V.view.appendChild(inp);
+      place();   // in the page first, so a name's font is read from its style
       shared.typing = {
         done: function (keep) {
           if (!shared.typing || shared.typing.inp !== inp) return;
@@ -2980,7 +2999,7 @@ import NT from '../../renderers/converter/notation.js';   // the notation's kind
     var ROWS, props, EROWS, RROWS, IROWS, AROWS;
     function __run43() {   // run at start, in order (__start)
     ROWS = [['label', 'Label', 'text'], ['font', 'Font size', 'num', ' min="1" max="200"', 'The name\u2019s size'], ['tcol', 'Text colour', 'colour', '', 'The name\u2019s colour'], ['bold', 'Bold', 'check', '', 'The name in bold'], ['w', 'Width', 'num'], ['h', 'Height', 'num'], ['fill', 'Fill colour', 'colour'],
-      ['line', 'Border colour', 'colour'], ['width', 'Border width', 'num'], ['multimer', 'Multimer', 'check']];
+      ['line', 'Border colour', 'colour'], ['width', 'Border width', 'num'], ['multimer', 'Multimer', 'check'], ['mcount', 'Count', 'num', ' min="1" max="99"', 'How many copies the multimer holds: CellDesigner\u2019s homodimer, SBGN\u2019s N:n; 1 makes it single']];
     // a row: [key, name, kind (text, num, colour, check), its input's limits, its title]; a format's part may add its own rows (propRows)
     props = document.createElement('div');
     props.className = 'm2-ed-props'; props.hidden = true;
@@ -3092,7 +3111,7 @@ import NT from '../../renderers/converter/notation.js';   // the notation's kind
         if (r[2] === 'check') { f.checked = pNow[r[0]]; return; }
         if (f.value !== pNow[r[0]]) f.value = pNow[r[0]];   // only what changed (it runs with every paint)
         var pk = f.previousElementSibling;
-        if (r[2] === 'colour' && document.activeElement !== pk && pk.value !== (pNow[r[0]] || '#ffffff')) pk.value = pNow[r[0]] || '#ffffff';   // not under a choice being made
+        if (r[2] === 'colour' && !pk.hasAttribute('data-choosing') && pk.value !== (pNow[r[0]] || '#ffffff')) pk.value = pNow[r[0]] || '#ffffff';   // not under a choice being made
       });
       var fx = !!(pf.nameFixed && pf.nameFixed(i)), fl = field('label');   // a name shown, not typed (a process's, PF_SB)
       fl.readOnly = fx; if (fx && fl.value !== fl.value.trim()) fl.value = fl.value.trim();   // the converter's label text padded for its box
@@ -3124,7 +3143,7 @@ import NT from '../../renderers/converter/notation.js';   // the notation's kind
         if (!all && document.activeElement === f) return;
         if (f.value !== v[r[0]]) f.value = v[r[0]];
         var pk = f.previousElementSibling;
-        if (r[2] === 'colour' && document.activeElement !== pk && pk.value !== v[r[0]]) pk.value = v[r[0]];
+        if (r[2] === 'colour' && !pk.hasAttribute('data-choosing') && pk.value !== v[r[0]]) pk.value = v[r[0]];
       });
     }
     // a field of the icon's rows set (one undo step, the part's): a number outside its limits the nearest, silently
@@ -3185,7 +3204,7 @@ import NT from '../../renderers/converter/notation.js';   // the notation's kind
         if (f.value !== v) f.value = v;
         f.placeholder = one && r[0] === 'fill' ? 'none' : '';
         var pk = f.previousElementSibling;
-        if (r[2] === 'colour' && one && document.activeElement !== pk) pk.value = v || '#ffffff';
+        if (r[2] === 'colour' && one && !pk.hasAttribute('data-choosing')) pk.value = v || '#ffffff';
       });
     }
     function __run48() {   // run at start, in order (__start)
@@ -3445,12 +3464,12 @@ import NT from '../../renderers/converter/notation.js';   // the notation's kind
       prefsKey = key;
       var order = R.dbs.concat(R.items.map(function (x) { return x.db; })), rows = R.items.map(function (x, j) { return [x, j]; }).sort(function (a, b) { return (order.indexOf(a[0].db) - order.indexOf(b[0].db)) || a[1] - b[1]; }).map(function (r) { return r[0]; });   // grouped by database, the item's own first in the list's order, each group as the file has it
       prefs.querySelector('.m2-ed-pfold').innerHTML = rows.length < 2 ? '' : '<tr><td colspan="2"><button type="button" class="m2-ed-pmore" aria-expanded="' + prefsOpen + '">' + (prefsOpen ? 'Show fewer' : 'Show all ' + rows.length) + '</button></td></tr>';   // under the list, on the left: the total when folded to its first row
-      prefs.querySelector('.m2-ed-prefh').innerHTML = '<tr><th colspan="2">' + escHtml(R.title) + '<button type="button" class="m2-ed-pplus" title="Add ' + (R.kind ? 'identifiers' : 'references') + '" aria-label="Add ' + (R.kind ? 'identifiers' : 'references') + '">' + signPlus() + '</button></th></tr>';
+      prefs.querySelector('.m2-ed-prefh').innerHTML = '<tr><th colspan="2">' + escHtml(R.title) + '<button type="button" class="m2-ui-sign m2-ed-pplus" title="Add ' + (R.kind ? 'identifiers' : 'references') + '" aria-label="Add ' + (R.kind ? 'identifiers' : 'references') + '">' + signPlus() + '</button></th></tr>';
       prefs.querySelector('.m2-ed-prefl').innerHTML = rows.map(function (x, j) {
         if (!prefsOpen && j > 0) return '';   // a long list folded to its first row, Show all under it opening the rest
         var name = REF_DB[x.db] || x.db || 'Link', tip = name + ' ' + x.val + (x.own ? '' : ', ' + x.q + (x.about ? ': about the map as a model, kept as written' : ', kept as written'));
         return '<tr title="' + escAttr(tip) + '"' + (prefsNew && prefsNew[0] === R.at && prefsNew[1].indexOf(x.key) >= 0 ? ' class="m2-ed-pnew"' : '') + '><th>' + escHtml(name) + '</th><td><span class="m2-ed-ppic"><span class="m2-ed-ppicname">' + escHtml(x.val) + (x.about ? ' <span class="m2-ed-pabout">about the map</span>' : '') + '</span>' +
-          (x.own ? '<button type="button" class="m2-ed-px" data-key="' + escAttr(x.key) + '" title="Remove ' + escAttr(name + ' ' + x.val) + '" aria-label="Remove">' + signX() + '</button>' : '') + '</span></td></tr>';
+          (x.own ? '<button type="button" class="m2-ui-close m2-ed-px" data-key="' + escAttr(x.key) + '" title="Remove ' + escAttr(name + ' ' + x.val) + '" aria-label="Remove">' + signX() + '</button>' : '') + '</span></td></tr>';
       }).join('');
       var fresh = prefsNew && prefs.querySelector('.m2-ed-pnew');
       if (fresh) fresh.scrollIntoView({ block: 'nearest' });
@@ -3541,7 +3560,7 @@ import NT from '../../renderers/converter/notation.js';   // the notation's kind
         if (!all && document.activeElement === f) return;
         if (f.value !== now[r[0]]) f.value = now[r[0]];
         var pk = f.previousElementSibling;
-        if (r[2] === 'colour' && document.activeElement !== pk && pk.value !== now.ecol) pk.value = now.ecol;
+        if (r[2] === 'colour' && !pk.hasAttribute('data-choosing') && pk.value !== now.ecol) pk.value = now.ecol;
       });
     }
     // Several lines selected together, nothing else: the rows they share, as several glyphs' (propsMany). A value they all
@@ -3647,7 +3666,7 @@ import NT from '../../renderers/converter/notation.js';   // the notation's kind
         if (!all && document.activeElement === f) return;
         if (f.value !== v) f.value = v;
         var pk = f.previousElementSibling;
-        if (r[2] === 'colour' && one && document.activeElement !== pk) pk.value = v;
+        if (r[2] === 'colour' && one && !pk.hasAttribute('data-choosing')) pk.value = v;
       });
     }
     // a value typed in Line colour, Line width or Cardinality as it is written: { v }, or null when it is not one
@@ -3766,6 +3785,11 @@ import NT from '../../renderers/converter/notation.js';   // the notation's kind
     }
     var EXTRA;
     function __run55() {   // run at start, in order (__start)
+    // a colour picker is being chosen in while its input events come, until its change or its blur: only then is its swatch
+    // left as it is (its focus alone said so before, and a picker keeps the focus after a choice, so an undo left its
+    // swatch in the colour undone)
+    document.addEventListener('input', function (e) { if (e.target.type === 'color') e.target.setAttribute('data-choosing', ''); }, true);
+    ['change', 'focusout'].forEach(function (t) { document.addEventListener(t, function (e) { if (e.target.type === 'color') e.target.removeAttribute('data-choosing'); }, true); });
     ROWS.forEach(propListen);
     IROWS.forEach(function (r) {   // an icon's rows (iconSet)
       if (r[2] === 'pic') return;   // its Image row: the format's (below)

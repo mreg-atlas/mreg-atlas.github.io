@@ -179,13 +179,20 @@
     return out;
   }
   function centre(A) { return [A.box[0] + A.box[2] / 2, A.box[1] + A.box[3] / 2]; }
-  // a reaction by its id, else by the metaid of one with no id (SBML requires an id; read so as cd_edit's rxid reads it)
+  // a reaction by its id, else by the metaid of one with no id (SBML requires an id; read so as cd_edit's rxid reads it);
+  // a key 'id~n' (cdrender.rxKey: the n-th reaction of a file that gives several one id) by where cd_edit's Text.at finds
+  // the n-th; null where there is none
+  function rid0(rid) { return String(rid).replace(/~\d+$/, ''); }   // the id a key stands for, as the file writes it
+  function rfind(t, rid) {
+    if (rid0(rid) !== String(rid)) { var T = new ed.Text(t), p = T.at('reaction', rid); return p === undefined ? null : T.span('<reaction(?=\\s)', p); }
+    return spanAt(t, 'reaction', rid, '<reaction(?=\\s)[^>]*\\sid="' + q(rid) + '"') || span(t, '<reaction(?=\\s)(?![^>]*\\sid=")[^>]*\\smetaid="' + q(rid) + '"');
+  }
   function rspan(t, rid) {
-    var s = spanAt(t, 'reaction', rid, '<reaction(?=\\s)[^>]*\\sid="' + q(rid) + '"') || span(t, '<reaction(?=\\s)(?![^>]*\\sid=")[^>]*\\smetaid="' + q(rid) + '"');
+    var s = rfind(t, rid);
     if (!s) fail('No reaction ' + rid + ' on the map.');
     return s;
   }
-  function isReaction(t, id) { return !!spanAt(t, 'reaction', id, '<reaction(?=\\s)[^>]*\\sid="' + q(id) + '"'); }
+  function isReaction(t, id) { return rid0(id) !== String(id) ? !!rfind(t, id) : !!spanAt(t, 'reaction', id, '<reaction(?=\\s)[^>]*\\sid="' + q(id) + '"'); }
   function isGate(m) { return /^BOOLEAN_LOGIC_GATE_/.test(at(m.tag, 'type')); }
   function parts(t, rid) {   // a reaction's participants as its text has them, each { sp, tag }
     var rs = rspan(t, rid), x = span(t, '<celldesigner:extension[\\s>]', rs[0], rs[1]) || span(t, '<annotation[\\s>]', rs[0], rs[1]);   // CellDesigner 4.0's layout: the annotation itself
@@ -661,12 +668,12 @@
     return t;
   }
   function catalyze(t, sid, rid) {
-    var S = species(t, sid), item = '<celldesigner:catalyzed reaction="' + rid + '"/>';
+    var S = species(t, sid), item = '<celldesigner:catalyzed reaction="' + rid0(rid) + '"/>';
     if (S.inc || t.slice(S.sp[0], S.sp[1]).indexOf(item) >= 0) return t;   // an included species has no such list
     return add(t, CD + 'listOfCatalyzedReactions', item, S.sp[0], S.sp[1], after(t, '</celldesigner:speciesIdentity>', S.sp[0]));
   }
   function uncatalyze(t, sid, rid) {
-    var S = species(t, sid), item = '<celldesigner:catalyzed reaction="' + rid + '"/>', i = t.indexOf(item, S.sp[0]);
+    var S = species(t, sid), item = '<celldesigner:catalyzed reaction="' + rid0(rid) + '"/>', i = t.indexOf(item, S.sp[0]);
     return i >= 0 && i < S.sp[1] ? drop(t, [i, i + item.length], [CD + 'listOfCatalyzedReactions']) : t;
   }
   function modifier(t, rid, id, type, spot) {   // spot: its place at the square, 2 to 7 (cdrender SQUARE; none: the side facing it)
@@ -767,7 +774,8 @@
   }
   function dropReaction(t, rid) {
     t = drop(t, rspan(t, rid), ['listOfReactions']);
-    var item = '<celldesigner:catalyzed reaction="' + rid + '"/>', i;
+    var item = '<celldesigner:catalyzed reaction="' + rid0(rid) + '"/>', i;
+    if (rid0(rid) !== String(rid) || isReaction(t, rid0(rid))) return t;   // another reaction of the same id left: the list names it still
     while ((i = t.indexOf(item)) >= 0) t = drop(t, [i, i + item.length], [CD + 'listOfCatalyzedReactions']);
     return t;
   }
@@ -914,7 +922,13 @@
     });
     // only the reactions whose text names a removed alias
     var named = new RegExp('["\',>](?:' + Array.from(S).map(q).join('|') + ')["\',<]'), rids = [], i = 0, o;
-    while ((o = t.indexOf('<reaction ', i)) >= 0) { var e = t.indexOf('</reaction>', o); if (named.test(t.slice(o, e))) rids.push(at(head(t, [o]), 'id') || at(head(t, [o]), 'metaid')); i = e; }
+    var seen = {}, keyed = false;   // each by its key (cdrender.rxKey), a second reaction of one id by 'id~2'
+    while ((o = t.indexOf('<reaction ', i)) >= 0) {
+      var e = t.indexOf('</reaction>', o), b = at(head(t, [o]), 'id') || at(head(t, [o]), 'metaid'), k = seen[b] = (seen[b] || 0) + 1;
+      if (named.test(t.slice(o, e))) { rids.push(k > 1 ? b + '~' + k : b); keyed = keyed || k > 1; }
+      i = e;
+    }
+    if (keyed) rids.reverse();   // the last first, so a reaction taken out leaves the keys of those before it as they were
     rids.forEach(function (rid) {
       var R = parts(t, rid), al = function (p) { return at(p.tag, 'alias'); };
       if (R.type === 'BOOLEAN_LOGIC_GATE' && !R.bp.map(al).some(S.has, S)) {
@@ -1174,9 +1188,13 @@
   function siteEnc(s) { return s.replace(/%/g, '%25').replace(/\s/g, function (c) { return c === ' ' ? '%20' : encodeURIComponent(c); }); }
   function siteDec(s) { try { return decodeURIComponent(s); } catch (e) { return s; } }
   function notesTags(inc) { return inc ? [NOTES0.replace('<notes>', '<celldesigner:notes>'), NOTES1.replace('</notes>', '</celldesigner:notes>'), '<celldesigner:notes>', '</celldesigner:notes>'] : [NOTES0, NOTES1, '<notes>', '</notes>']; }
+  function idxIn(t, s, a, b) {   // indexOf(s, a) for a start before b, else -1: a species with no notes is not searched on to the next one in the file
+    var i = t.slice(a, b + s.length - 1).indexOf(s);
+    return i < 0 ? -1 : a + i;
+  }
   function notesAt(t, sp, inc) {   // an element's own notes (an included species' or a protein's celldesigner:notes): [start, end] or null
-    var N = notesTags(inc), h = t.indexOf('>', sp[0]) + 1, an = inc ? null : span(t, '<annotation[\\s>]', h, sp[1]), n = t.indexOf(N[2], h);
-    if (an && n >= 0 && n > an[0] && n < an[1]) n = t.indexOf(N[2], an[1]);
+    var N = notesTags(inc), h = t.indexOf('>', sp[0]) + 1, an = inc ? null : span(t, '<annotation[\\s>]', h, sp[1]), n = idxIn(t, N[2], h, sp[1]);
+    if (an && n >= 0 && n > an[0] && n < an[1]) n = idxIn(t, N[2], an[1], sp[1]);
     return n >= 0 && n < sp[1] ? [n, t.indexOf(N[3], n) + N[3].length] : null;
   }
   function lineIn(t, n, key, ok) {   // the notes' line key: { a, b (its entries' text in t), items }, or null
@@ -1398,7 +1416,8 @@
       mods: R.mods.map(function (m) { return at(m.tag, 'type'); }), gate: g ? { kind: at(g.tag, 'type').slice(19), out: at(g.tag, 'modificationType') } : null,
       gates: R.mods.map(function (m) { return isGate(m) ? { kind: at(m.tag, 'type').slice(19), out: at(m.tag, 'modificationType'), inputs: at(m.tag, 'aliases').split(',') } : null; }),
       modAliases: R.mods.map(function (m) { return at(m.tag, 'aliases'); }), inputs: g ? at(g.tag, 'aliases').split(',') : null,
-      rl: R.rl.map(function (p) { return at(p.tag, 'alias'); }), pl: R.pl.map(function (p) { return at(p.tag, 'alias'); }) };
+      rl: R.rl.map(function (p) { return at(p.tag, 'alias'); }), pl: R.pl.map(function (p) { return at(p.tag, 'alias'); }),
+      br: R.br.map(function (p) { return at(p.tag, 'alias'); }), bp: R.bp.map(function (p) { return at(p.tag, 'alias'); }) };
   }
   // ---- complex membership: a species dropped on a complex joins it, one taken out with Shift leaves it ----
   // A member is an included species, as the converter's write() writes it (checked in CellDesigner 4.4.2): its alias
@@ -1745,8 +1764,8 @@
     return A.s.sp;
   }
   function notesIn(t, sp) {   // the element's own notes, before or after its annotation (not inside it): [start, end] in t, or null
-    var h = t.indexOf('>', sp[0]) + 1, an = span(t, '<annotation[\\s>]', h, sp[1]), n = t.indexOf('<notes>', h);
-    if (n >= 0 && an && n > an[0] && n < an[1]) n = t.indexOf('<notes>', an[1]);
+    var h = t.indexOf('>', sp[0]) + 1, an = span(t, '<annotation[\\s>]', h, sp[1]), n = idxIn(t, '<notes>', h, sp[1]);
+    if (n >= 0 && an && n > an[0] && n < an[1]) n = idxIn(t, '<notes>', an[1], sp[1]);
     return n >= 0 && n < sp[1] ? [n, t.indexOf('</notes>', n) + 8] : null;
   }
   function pictureOf(t, id) { var n = notesIn(t, picOwner(t, id)), m = n && GLYPH.exec(t.slice(n[0], n[1])); return m ? unesc(m[1]) : null; }
@@ -1998,9 +2017,9 @@
     if (!C) fail('No compartment of ' + id + ' on the map.');
     return ownRdf(t, C, false);
   }
-  var ID_NS = { uniprot: 'uniprot', hgnc: 'hgnc', 'hgnc.symbol': 'hgnc.symbol', chebi: 'obo.chebi', go: 'obo.go', mesh: 'mesh' };
+  var ID_NS = { uniprot: 'uniprot', hgnc: 'hgnc', 'hgnc.symbol': 'hgnc.symbol', chebi: 'obo.chebi', go: 'obo.go', mesh: 'mesh', ncbigene: 'ncbigene', ensembl: 'ensembl', refseq: 'refseq', 'ec-code': 'ec-code', complexportal: 'complexportal' };
   function refKey(link) {   // db:id, CellDesigner's obo. namespaces as identifiers.org names them, ChEBI's and GO's prefix kept in the id, HGNC's not
-    var m = /^urn:miriam:([\w.]+):(.+)$/.exec(link) || /^https?:\/\/identifiers\.org\/(?:([\w.]+)\/|([\w.]+):)(.+)$/i.exec(link);
+    var m = /^urn:miriam:([\w.-]+):(.+)$/.exec(link) || /^https?:\/\/identifiers\.org\/(?:([\w.-]+)\/|([\w.-]+):)(.+)$/i.exec(link);
     if (!m) return null;
     var db = (m.length > 3 ? m[1] || m[2] : m[1]).toLowerCase(), v = m.length > 3 ? m[3] : m[2];
     try { v = decodeURIComponent(v); } catch (e) {}
@@ -2030,6 +2049,20 @@
     var loc = function (t) { return itemRdf(t, id); }, hv = linksOf(t, loc(t)).some(function (r) { return r.q === 'bqbiol:hasVersion' && r.key; });
     t = setLinks(t, loc, 'bqbiol:is', hv ? [] : add, del, idUrn);
     return setLinks(t, loc, 'bqbiol:hasVersion', hv ? add : [], del, idUrn);
+  }
+  // setQual(t, alias, qual, add) -> t with the keys of add written under the qualifier qual (bqbiol:isEncodedBy,
+  // bqbiol:hasProperty, bqbiol:is) of the item the alias stands for, as setIds writes bqbiol:is (urn:miriam:ncbigene:5742,
+  // urn:miriam:ec-code:1.14.99.1, urn:miriam:complexportal:CPX-1); a key there already is not written twice
+  function setQual(t, id, qual, add) { return setLinks(t, function (t) { return itemRdf(t, id); }, qual, add, [], idUrn); }
+  // noteLine(t, alias, key, words) -> t with the line of the item's notes that starts with key (Annotated automatically:)
+  // set to key and words, else that line added at the end of its notes as the Residue sites line is, the notes made where
+  // missing: a species' own notes (a complex's member's celldesigner:notes), or its compartment's
+  function noteLine(t, id, key, words) {
+    var A = alias(t, id), sp = A.species ? A.s.sp : compSpan(t, A.compartment), inc = A.species ? A.s.inc : false, E = [];
+    if (!sp) fail('No compartment of ' + id + ' on the map.');
+    var n = notesAt(t, sp, inc), L = lineIn(t, n, key, function () { return true; });
+    if (L) E.push([L.a, L.b, py.escape(String(words))]); else lineAdd(t, E, sp, inc, n, null, key, [String(words)]);
+    return editsDone(t, E);
   }
   function setLinks(t, loc, qual, add, del, urnOf) {   // loc(t): where the item's RDF is (ownRdf), found again after each change
     var own = linksOf(t, loc(t)).filter(function (r) { return r.q === qual && r.key; }), open = '<' + qual + '[\\s>]';
@@ -2138,7 +2171,7 @@
   var BRANCHED = ['HETERODIMER_ASSOCIATION', 'DISSOCIATION', 'TRUNCATION'];
   function keptArms(t, t0) {
     var o = { DOMParser: DP }, D0 = new cdr.Drawing(t0, o), D1 = new cdr.Drawing(t, o), E = [];
-    var rxs = function (D) { var m = {}; X.findall(D.model, 's:listOfReactions/s:reaction').forEach(function (rx) { m[X.get(rx, 'id') || X.get(rx, 'metaid')] = rx; }); return m; };
+    var rxs = function (D) { var m = {}; X.findall(D.model, 's:listOfReactions/s:reaction').forEach(function (rx) { m[cdr.rxKey ? cdr.rxKey(rx) : X.get(rx, 'id') || X.get(rx, 'metaid')] = rx; }); return m; };
     var R0 = rxs(D0), R1 = rxs(D1), near = function (a, b) { return Math.abs(a[0] - b[0]) < 1e-9 && Math.abs(a[1] - b[1]) < 1e-9; };
     var ends = function (x) { return X.findall(x, 'cd:baseReactants/cd:baseReactant').concat(X.findall(x, 'cd:baseProducts/cd:baseProduct')); };
     Object.keys(R1).forEach(function (rid) {
@@ -2159,7 +2192,7 @@
         at += n[k];
       });
       if (!moved) return;
-      var r = span(t, '<reaction(?=\\s)[^>]*\\sid="' + q(rid) + '"');
+      var r = rid0(rid) !== rid ? rfind(t, rid) : span(t, '<reaction(?=\\s)[^>]*\\sid="' + q(rid) + '"');
       var s1 = r && span(t, '<celldesigner:editPoints\\s[^>]*num0=', r[0], r[1]);
       if (s1) { var c = t.indexOf('>', s1[0]) + 1, d = t.indexOf('<', c); E.push([c, d, toks.join(' ')]); }
     });
@@ -2505,7 +2538,7 @@
       : 'The rate laws of ' + gaps.length + ' reactions still use ' + and + '; they were not changed.';
   }
 
-  var api = { sbgnKinds: sbgnKinds, cdOnlyKinds: cdOnlyKinds, clipOut: clipOut, clipIn: clipIn, refs: refs, setRefs: setRefs, idsOf: idsOf, setIds: setIds, picture: picture, pictureOf: pictureOf, backgrounds: backgrounds, bgStack: bgStack, background: background, backgroundSet: backgroundSet, backgroundRemove: backgroundRemove, freeTexts: freeTexts, freeText: freeText, freeTextSet: freeTextSet, freeTextRemove: freeTextRemove, freeTextFit: freeTextFit, LOOK: LOOK, COMP: COMP, lineColour: lineColour, recolourLine: recolourLine, lineWidth: lineWidth, rewidthLine: rewidthLine, stoichiometry: stoichiometry, restoich: restoich, participants: participants, PROCESS: PROCESS, REDUCED: REDUCED, stimStyle: stimStyle, MODS: MODS, NEED: NEED, about: about, aliasInfo: aliasInfo, classColour: classColour, compartmentColour: compartmentColour, classColours: classColours, classSize: classSize, empty: empty, species: newSpecies, compartment: compartment, rename: rename, namePlace: namePlace, nameAt: nameAt, nameInfo: nameInfo, retype: retype, remove: remove, reaction: reaction, reduced: reduced,
+  var api = { sbgnKinds: sbgnKinds, cdOnlyKinds: cdOnlyKinds, clipOut: clipOut, clipIn: clipIn, refs: refs, setRefs: setRefs, idsOf: idsOf, setIds: setIds, setQual: setQual, noteLine: noteLine, picture: picture, pictureOf: pictureOf, backgrounds: backgrounds, bgStack: bgStack, background: background, backgroundSet: backgroundSet, backgroundRemove: backgroundRemove, freeTexts: freeTexts, freeText: freeText, freeTextSet: freeTextSet, freeTextRemove: freeTextRemove, freeTextFit: freeTextFit, LOOK: LOOK, COMP: COMP, lineColour: lineColour, recolourLine: recolourLine, lineWidth: lineWidth, rewidthLine: rewidthLine, stoichiometry: stoichiometry, restoich: restoich, participants: participants, PROCESS: PROCESS, REDUCED: REDUCED, stimStyle: stimStyle, MODS: MODS, NEED: NEED, about: about, aliasInfo: aliasInfo, classColour: classColour, compartmentColour: compartmentColour, classColours: classColours, classSize: classSize, empty: empty, species: newSpecies, compartment: compartment, rename: rename, namePlace: namePlace, nameAt: nameAt, nameInfo: nameInfo, retype: retype, remove: remove, reaction: reaction, reduced: reduced,
     reactant: reactant, product: product, modifier: modifier, reactionType: reactionType, reversible: reversible, linkInfo: linkInfo, linkLine: linkLine, modifierType: modifierType, removeLine: removeLine,
     gate: gate, gateInput: gateInput, gateInputRemove: gateInputRemove, gateType: gateType, residue: residue, residueState: residueState,
     residueRemove: residueRemove, residueName: residueName, sitesOut: sitesOut, sitesIn: sitesIn, sitesState: sitesState, residueMove: residueMove, structuralMove: structuralMove, features: features, STATES: STATES, placesFor: placesFor, ratioAngle: ratioAngle, bounds: bounds, proteinAliases: proteinAliases, joinKin: joinKin, structural: structural, info: info, infoUnit: infoUnit, INFO: INFO, homodimer: homodimer, look: look, restyle: restyle, recolourAll: recolourAll, colours: colours, cdName: cdName, joinable: joinable, join: join, leave: leave };

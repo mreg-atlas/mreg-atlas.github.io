@@ -1,4 +1,4 @@
-import { formatOfMap, formatOfText, formats, putMap, resetDrawing, resetMap, shared, takeMap, V } from './state.js';
+import { formatOfMap, formatOfText, formats, putMap, resetDrawing, resetMap, shared, takeMap, V, stemOf, filePath, RK } from './state.js';
 import GE from '../../renderers/converter/graphml_edit.js';   // the GraphML engine: the map's GraphML read and written as text
 import H from '../../renderers/layout/holding.js';   // what holds what: regrouping, growing a holder, the holder a box lies in
 import { bx, keyShift, liveFit, liveLines, liveOff, posePort, poseSize, shift, sizeLive, sizeOff, unshift } from './live.js';
@@ -7,12 +7,13 @@ import { beyond, glyphArcs, glyphPort, joinAt, joinGuides, joinSolve, nodeCentre
 import { sbpy } from './engines.js';
 import { noteSays, cardPress, ddOpen, hybOn, joinDo, joinPack, joinPlan, link, linkDown, linkMove, linkPaint, linkUp, moveSays, origAll, palDown, palShow, palUp, propFmt, setSize, sizable, svDown, svMarks, tool } from './create.js';
 import { help, helpBox } from './help.js';
+import { annotateItem } from './annotate.js';
 import { merge3 } from './merge.js';
 import { findHidden, hiddenWords } from './hidden.js';
 import { ask } from './say.js';
 import { markOff, markOn, msgNow, msgSetup, noteSay, say, sayFolder, sayWait, settle as msgSettle, windowSay } from './msgs.js';
 import { outboxAll, outboxDone, outboxFresh, outboxGet, outboxKeep, outboxLoad } from './outbox.js';
-import { fromAdopt, diskDir, diskSync, groupMade, draftDrop, draftPut, folder, folderFile, folderForget, folderSet, keepBeside, keepOther, keptNow, listGo, mine, mineAdd, mineIn, mineMatch, minePut, moveOut, opsDrain, opsIds, toMove, openZipFolder, savedMine, toGh, upAll, upRun, privOff, privRead, privSaved, privSoon } from './own.js';
+import { rid, fromAdopt, diskDir, diskSync, groupMade, draftDrop, draftPut, folder, folderFile, folderForget, folderSet, keepBeside, keepOther, keptNow, listGo, mine, mineAdd, mineIn, mineMatch, minePut, moveOut, opsDrain, opsIds, toMove, openZipFolder, savedMine, toGh, upAll, upRun, privOff, privRead, privSaved, privSoon } from './own.js';
 
     // ---------- the editor's shared core (editor/src/core.js) ----------
     // Moves only: nodes and bend points of a map, nudged in the map window. A CellDesigner map is edited as the GraphML
@@ -84,18 +85,18 @@ import { fromAdopt, diskDir, diskSync, groupMade, draftDrop, draftPut, folder, f
     // nodes moved since follow them, so a click and the search find a molecule where it is drawn now
     siteRef = null;   // { boxes (per node, yEd units, as in the site's version), x0, y0 (its drawing's frame) }
     // the grid: two settings, kept in this browser: the grid shown or hidden (shown by default, it
-    // also says the map is being edited), snapping to it on or off (off by default; guides come first). The steps are the
-    // layout rules' by default (the layout skill, Grid): node centres on 8 px, bend points on the line step (lineStep), every second
+    // also says the map is being edited), snapping to it on or off (on by default; guides come first). Grid size 16 by default, the lessons' grid
+    // (a multiple of the layout skill's 8): node centres on 16 px, bend points on the line step (lineStep), every second
     // line drawn stronger. The demo's maps are mostly not on any grid: a snapped drag moves a node onto it.
-    // Grid size (near the Grid and Snap switches; multiples of 8 by default, 4 or another step where wanted):
+    // Grid size (near the Grid and Snap switches; 16 by default, 4 or another step where wanted):
     // one setting for the grid drawn, the snapping of nodes, bend points (the line step) and
     // compartment edges, and the widths and heights a node resized by its handles takes (Alt or Ctrl held, any size); a
     // field under the switches, any whole number from 1 to 100 typed, its arrow opening 4, 8, 16, 32 and 64 (the
     // browser's datalist shows only the options starting with the value
     // typed, so 8 alone): a list of the page's own in the right-click menu's look, all of them always
     GRID_KEY = 'atlas-edit-grid';
-    STEP0 = 8, stepOk = function (v) { return v >= 1 && v <= 100 ? Math.round(v) : STEP0; };
-    gridSet = (function () { try { var g = JSON.parse(localStorage.getItem(GRID_KEY) || '{}'); return { shown: g.shown !== false, snap: g.snap === true, step: stepOk(+g.step) }; } catch (e) { return { shown: true, snap: false, step: STEP0 }; } })();
+    STEP0 = 16, stepOk = function (v) { return v >= 1 && v <= 100 ? Math.round(v) : STEP0; };
+    gridSet = (function () { try { var g = JSON.parse(localStorage.getItem(GRID_KEY) || '{}'); return { shown: g.shown !== false, snap: g.snap !== false, step: stepOk(+g.step) }; } catch (e) { return { shown: true, snap: true, step: STEP0 }; } })();
     }
     // the shift out of negative places (drawing.js, cd_edit.place) in whole blocks of the grid: the smallest even number of
     // steps that is 16 or more (16 on 4 and 8), so a map on the grid stays on it, its stronger lines too
@@ -145,7 +146,7 @@ import { fromAdopt, diskDir, diskSync, groupMade, draftDrop, draftPut, folder, f
       var c = gridCv.getContext('2d'); c.clearRect(0, 0, cw, ch); c.lineWidth = 1;
       var s = gridSet.step; while (s * V.z < 6) s *= 2;   // never denser than 6 px on screen
       var a = s * V.z, ox = V.tx - x0 * V.z, oy = V.ty - y0 * V.z;
-      var dk = document.documentElement.getAttribute('data-theme') === 'dark';   // the dark map window: light lines
+      var dk = /^(cast-iron|dark-flat)$/.test(document.documentElement.getAttribute('data-theme'));   // the dark map window: light lines
       [[dk ? 'rgba(255,255,255,.09)' : 'rgba(0,0,0,.07)', 1], [dk ? 'rgba(255,255,255,.16)' : 'rgba(0,0,0,.13)', 0]].forEach(function (t) {   // finer lines, then every second stronger
         c.strokeStyle = t[0]; c.beginPath();
         [[ox, W, cw, true], [oy, H, ch, false]].forEach(function (A) {
@@ -190,11 +191,37 @@ import { fromAdopt, diskDir, diskSync, groupMade, draftDrop, draftPut, folder, f
     function repoWord() { return V.oneRepo ? 'repository' : 'data repository'; }   // in the texts that name where maps are saved
     function siteRepo() { var o = owner(); return o ? o + '/' + o + '.github.io' : null; }   // the site's own repository: the maps kept in published/ (a new site's examples)
     function token() { try { return localStorage.getItem(TOKEN_KEY) || ''; } catch (e) { return ''; } }
+    // GitHub's hourly allowance (5,000 requests) is the token owner's, shared by every page and tool reading with their
+    // tokens. Once GitHub says it is spent (403 or 429 with x-ratelimit-remaining 0, or a retry-after), no request is
+    // sent until the time it gives (x-ratelimit-reset), in every tab of this site (atlas-gh-wait in this browser), and the
+    // answer is a 429 made here: never a 403, which the callers take as a token refused (the private maps let go)
+    function ghWait() { var t = 0; try { t = +localStorage.getItem('atlas-gh-wait') || 0; } catch (e) {} return t > Date.now() ? t : 0; }
+    function ghLimited(until) {
+      var d = new Date(until), msg = 'GitHub\'s hourly allowance for this token is spent; GitHub is asked again at ' + d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      return new Response(JSON.stringify({ message: msg }), { status: 429, statusText: 'Rate limit', headers: { 'Content-Type': 'application/json', 'x-ratelimit-reset': String(Math.floor(until / 1000)) } });
+    }
     function gh(full, opt) {
       opt = opt || {};
       opt.headers = Object.assign({ Authorization: 'Bearer ' + token(), Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' }, opt.headers || {});
       opt.cache = 'no-store';
-      return fetch('https://api.github.com/repos/' + full, opt);
+      var w = ghWait();
+      if (w) return Promise.resolve(ghLimited(w));
+      // a read asked again (a listing, a file by its path) asks "changed since?" with the ETag of its last answer: a 304
+      // is not counted against the allowance and is answered here with the text kept from that answer (this page only;
+      // a blob by its sha never changes, so it is not kept)
+      var tags = gh.tags || (gh.tags = {}), key = !opt.method || opt.method === 'GET' ? full + ' ' + opt.headers.Accept : null, had = key && !/\/git\/blobs\//.test(full) ? tags[key] : null;
+      if (had) opt.headers = Object.assign({}, opt.headers, { 'If-None-Match': had.etag });
+      return fetch('https://api.github.com/repos/' + full, opt).then(function (r) {
+        if (r.status === 304 && had) return new Response(had.body, { status: 200, headers: { 'Content-Type': had.type, ETag: had.etag } });
+        var tag = r.ok && key && !/\/git\/blobs\//.test(full) ? r.headers.get('etag') : null;
+        if (tag && !(+r.headers.get('content-length') > 1e6)) r.clone().text().then(function (b) { if (b.length <= 1e6) tags[key] = { etag: tag, body: b, type: r.headers.get('content-type') || 'application/json' }; }, function () {});
+        if (r.status !== 403 && r.status !== 429) return r;
+        var spent = r.headers.get('x-ratelimit-remaining') === '0', after = parseInt(r.headers.get('retry-after'), 10), reset = parseInt(r.headers.get('x-ratelimit-reset'), 10);
+        if (!spent && !(after > 0)) return r;   // a refusal of its own (a token without the right), as GitHub gave it
+        var until = spent && reset > 0 ? reset * 1000 : Date.now() + (after > 0 ? after : 60) * 1000;
+        try { localStorage.setItem('atlas-gh-wait', String(until)); } catch (e) {}
+        return ghLimited(until);
+      });
     }
     // the data repository, or for the files of a map kept in published/ the site repository, so such a map
     // opened from the list is edited and saved in place; a write that went through starts the site's build
@@ -605,6 +632,7 @@ import { fromAdopt, diskDir, diskSync, groupMade, draftDrop, draftPut, folder, f
     }
     function folderQueue(fn) { var p = fq.then(fn); fq = p.catch(function () {}); return p; }   // a change of the folder in turn with the saves (toFolder), so none writes where a file has just moved from
     function toFolder(id, file, t, ours) {   // one at a time, in the order asked; the last argument: write only into a file this page wrote before
+      id = rid(id);   // a map of this browser: its record id, which the folder's record has
       if (!canFolder || !V.folderName() || !file || (repo() && token())) return fq;   // connected: GitHub is the only place saved to
       fq = fq.then(function () {
         return folder().then(function (f) {
@@ -641,13 +669,13 @@ import { fromAdopt, diskDir, diskSync, groupMade, draftDrop, draftPut, folder, f
     // Original's record (create.js colsPick) beside the maps in the folder too, in its hidden .viewer/colours/<file>.json
     // (a name starting with a dot: hidden in Finder and the Explorer, never read by other programs), so it outlives the
     // browser's site data. By the map's path in the folder (a file in a folder inside: .viewer/colours/<folder>/<file>.json,
-    // so two files of one name in two folders keep two records); one in Deleted/ by its file name: written with the map's
+    // so two files of one name in two folders keep two records; a map of this browser by its record id, as toFolder, whatever key the list gives it); one in Deleted/ by its file name: written with the map's
     // first file (a record taken before), taken out when a new file takes a path (a record left by a map deleted or
     // moved), deleted with the map, moved with its file into and back from Deleted/ (own.js); a file renamed elsewhere
     // does not carry it (Original then starts from the map)
     function origFolderDir(f, make) { return f.dir.getDirectoryHandle('.viewer', { create: make }).then(function (d) { return d.getDirectoryHandle('colours', { create: make }); }); }
     function origAt(f, p, make) { var k = p.lastIndexOf('/'); return origFolderDir(f, make).then(function (d) { return subDir(d, k < 0 ? '' : p.slice(0, k), make); }).then(function (d) { return [d, p.slice(k + 1) + '.json']; }); }   // the record's folder and file name
-    function origFolderName(id, f) { var w = f && f.files[id]; return w && w.name.indexOf('Deleted/') !== 0 ? w.name : null; }
+    function origFolderName(id, f) { var w = f && f.files[rid(id)]; return w && w.name.indexOf('Deleted/') !== 0 ? w.name : null; }
     function origWrite(f, nm, rec) {
       return origAt(f, nm, true).then(function (a) { return a[0].getFileHandle(a[1], { create: true }); }).then(function (h) { return h.createWritable(); })
         .then(function (w) { return w.write(JSON.stringify(Object.assign({}, rec, { sent: undefined }))).then(function () { return w.close(); }); });
@@ -859,7 +887,7 @@ import { fromAdopt, diskDir, diskSync, groupMade, draftDrop, draftPut, folder, f
     function __run45() {   // run at start, in order (__start)
     openSay = null;
     }
-    function sayOpen() { if (openSay && site && site.id === openSay.id) warn(openSay.t); }
+    function sayOpen() { if (openSay && site && (site.id === openSay.id || (V.keyOf && site.id === V.keyOf(openSay.id)))) warn(openSay.t); }   // openSay.id: the copy's record id, listed under its key (its ID)
     function clashed(s, t, where) {   // t: the text last written, taken for the copy unless the map is still being edited (its moves since then too)
       if (s.clashed) return;
       s.clashed = true;
@@ -1160,10 +1188,10 @@ import { fromAdopt, diskDir, diskSync, groupMade, draftDrop, draftPut, folder, f
     }
     // a sharp corner on a curved line is kept as two points half a unit apart (sbgn_edit bendKinds, yEd's Quadratic
     // curve): the two move and go as one bend point
-    function twinsOf(list) {
+    function twinsOf(list, lineOf) {   // lineOf: a Map from a point to the first line holding it, when the caller asks for many (paint)
       var out = list.slice();
       list.forEach(function (pi) {
-        var k = edges2.findIndex(function (e) { return e.pts.indexOf(pi) >= 0; }), e = edges2[k], pl = e && e.path && e.path.parentNode;
+        var k = lineOf ? (lineOf.has(pi) ? lineOf.get(pi) : -1) : edges2.findIndex(function (e) { return e.pts.indexOf(pi) >= 0; }), e = edges2[k], pl = e && e.path && e.path.parentNode;
         if (!pl || pl.localName !== 'QuadCurveEdge') return;
         var j = e.pts.indexOf(pi), X = num(points[pi], 'x'), Y = num(points[pi], 'y');
         [e.pts[j - 1], e.pts[j + 1]].forEach(function (o) { if (o != null && out.indexOf(o) < 0 && Math.hypot(num(points[o], 'x') - X, num(points[o], 'y') - Y) <= 1.01) out.push(o); });
@@ -1779,7 +1807,7 @@ import { fromAdopt, diskDir, diskSync, groupMade, draftDrop, draftPut, folder, f
       stuck = false; undo = []; frameTake = false; shared.recheckP = null;
       histTake(F.asRead ? t0 : t, g);   // SBGN-ML: the file as read, as it was left
       edits = 0;
-      if (reSel && V.chosen && reSel.map === V.chosen.id) {   // reloaded while editing this map: its selection back
+      if (reSel && V.chosen && (reSel.map === V.chosen.id || reSel.map === RK.key(V.chosen.id))) {   // reloaded while editing this map: its selection back
         nodes2.forEach(function (n, i) { if (reSel.n.indexOf(n.id) >= 0) shared.selN.push(i); });
         edges2.forEach(function (a, i) { if (reSel.e.indexOf(a.id) >= 0) shared.selE.push(i); });
       }
@@ -1930,8 +1958,12 @@ import { fromAdopt, diskDir, diskSync, groupMade, draftDrop, draftPut, folder, f
       box.querySelector('#m2-ed-this').hidden = on || !g;
       // the Edit tab only on a map that can be edited, or while a file is being edited (no edit icon
       // for maps that cannot be edited); its window gives way to the Maps list when the tab goes
-      var off = !on && !(shared.dirty && !site) && !g;
+      // no map shown yet (the editor's code in before the first map, from the cache): nothing to judge, so the tab keeps
+      // its place unseen (m2-edit-wait) and the tabs after it do not move
+      var none = !on && !(shared.dirty && !site) && !V.current;
+      var off = !on && !(shared.dirty && !site) && !g && !none;
       V.grid.classList.toggle('m2-edit-off', off);
+      V.grid.classList.toggle('m2-edit-wait', none);
       // no map yet (the page just loaded, reloaded in edit mode): nothing to judge; another map chosen while editing:
       // judged once it is shown (left); the Edit panel on the right stays open, hidden, until a map that can be edited
       if (off && V.win === 'edit' && V.current && !shared.switching && !V.editRight) { V.win = 'list'; V.railMark(); }
@@ -2075,7 +2107,7 @@ import { fromAdopt, diskDir, diskSync, groupMade, draftDrop, draftPut, folder, f
       if (!url) return null;
       var key = preKey(m), old = bank[m.id];
       if (old && old.key === key && (!old.bad || (low && Date.now() - old.bad < 300000))) return old;
-      var file = url.split('?')[0].split('/').pop(), path = 'maps/' + file;
+      var file = url.split('?')[0].split('/').pop(), path = filePath('maps', file);
       var own = A.path && A.path(m);   // none on a public version (the owner's map is edited, not it): its file's own name
       if (own) { path = own; file = path.split('/').pop(); }   // a map edited as a copy of its own (SBGN-ML: maps/sbgn-ml/...), under the file's own name
       if (m.published && m.editPath) { path = m.editPath; file = path.split('/').pop(); }   // a map kept in published/: its file in the site repository (api)
@@ -2427,9 +2459,9 @@ import { fromAdopt, diskDir, diskSync, groupMade, draftDrop, draftPut, folder, f
       // GitHub from a folder or this browser: a second step asking for the token, with its kind, repositories and permissions
       w.innerHTML = '<div class="m2-ask-pick"><h3 id="m2-ask-h">' + head + '</h3>' + nowP + cards +
         '<p class="m2-ask-say" hidden></p><button type="button" class="m2-ask-no">Cancel</button></div>' +
-        '<div class="m2-ask-tok" hidden><h3 id="m2-ask-th">Work on GitHub</h3><p class="m2-ask-how">' + tokHow() + '</p><input type="password" class="m2-ask-tin" placeholder="GitHub token" autocomplete="off" aria-label="GitHub token"><p class="m2-ask-how m2-tok-classic" hidden>' + tokClassic() + '</p><button type="button" class="m2-ask-go">Connect</button><p class="m2-ask-say" hidden></p><button type="button" class="m2-ask-no">Back</button></div>' +
+        '<div class="m2-ask-tok" hidden><h3 id="m2-ask-th">Work on GitHub</h3><p class="m2-ask-how">' + tokHow() + '</p><input type="password" class="m2-ask-tin" placeholder="GitHub token" autocomplete="off" aria-label="GitHub token"><p class="m2-ask-how m2-tok-classic" hidden>' + tokClassic() + '</p><button type="button" class="m2-ui-ask m2-ask-go">Connect</button><p class="m2-ask-say" hidden></p><button type="button" class="m2-ask-no">Back</button></div>' +
         '<div class="m2-ask-busy" hidden><h3></h3><div class="m2-ask-bar"><i></i></div><p class="m2-ask-say"></p></div>' +
-        '<div class="m2-ask-done" hidden><h3></h3><p>Every change is saved in this folder. GitHub is unchanged.</p><button type="button" class="m2-ask-ok">OK</button></div>';
+        '<div class="m2-ask-done" hidden><h3></h3><p>Every change is saved in this folder. GitHub is unchanged.</p><button type="button" class="m2-ui-ask m2-ask-ok">OK</button></div>';
       veil.appendChild(w); document.body.appendChild(veil);
       var busy = false, cardOpen = false;
       var close = function (then) {   // then: what follows the window, if anything
@@ -2516,40 +2548,27 @@ import { fromAdopt, diskDir, diskSync, groupMade, draftDrop, draftPut, folder, f
       window.addEventListener('keydown', key, true);
       no.focus();
     }
-    function gridPut(g) { Object.assign(gridSet, { shown: g.shown, snap: g.snap, step: g.step }); gridKeep(); inGrid.value = String(gridSet.step); gridButtons(); paint(); }   // an undo or redo of Grid, Snap or Grid size
+    function gridPut(g) { Object.assign(gridSet, { shown: g.shown, snap: g.snap, step: g.step }); gridKeep(); gsOpts(); gridButtons(); paint(); }   // an undo or redo of Grid, Snap or Grid size
     function gridDid(was) { V.setDid(gridPut, was, { shown: gridSet.shown, snap: gridSet.snap, step: gridSet.step }); }
     function gridShow() { var was = Object.assign({}, gridSet); gridSet.shown = !gridSet.shown; gridKeep(); gridButtons(); paint(); gridDid(was); }
     function gridSnap() { var was = Object.assign({}, gridSet); gridSet.snap = !gridSet.snap; gridKeep(); gridButtons(); gridDid(was); }
-    var inGrid, gsMenu;
+    var inGrid;
+    // Grid size, the browser's own list: the usual steps and the one kept from before when it is another
+    function gsOpts() {
+      var GS_STEPS = [4, 5, 8, 10, 16, 20, 32, 64], v = gridSet.step, l = GS_STEPS.indexOf(v) < 0 ? GS_STEPS.concat([v]).sort(function (a, b) { return a - b; }) : GS_STEPS;
+      inGrid.innerHTML = l.map(function (x) { return '<option value="' + x + '">' + x + '</option>'; }).join('');
+      inGrid.value = String(v);
+    }
     function __run25() {   // run at start, in order (__start)
     box.querySelector('#m2-ed-grid').addEventListener('click', gridShow);
     box.querySelector('#m2-ed-snap').addEventListener('click', gridSnap);
     inGrid = box.querySelector('#m2-ed-gsize');
-    inGrid.value = String(gridSet.step);
-    inGrid.addEventListener('change', function () { var was = Object.assign({}, gridSet); gridSet.step = stepOk(parseFloat(inGrid.value)); gridKeep(); inGrid.value = String(gridSet.step); paint(); gridDid(was); });
-    inGrid.addEventListener('keydown', function (e) { e.stopPropagation(); if (e.key === 'Enter' || e.key === 'Escape') { if (e.key === 'Escape') inGrid.value = String(gridSet.step); inGrid.blur(); } });
-    gsMenu = null;
+    gsOpts();
+    inGrid.addEventListener('change', function () { var was = Object.assign({}, gridSet); gridSet.step = stepOk(parseFloat(inGrid.value)); gridKeep(); gsOpts(); paint(); gridDid(was); });
+    inGrid.addEventListener('keydown', function (e) { e.stopPropagation(); });   // the list's own keys, never the editor's
     }
-    function gsClose() { if (gsMenu) { gsMenu.remove(); gsMenu = null; } }
     var kwBox, kwBy;
     function __run26() {   // run at start, in order (__start)
-    box.querySelector('#m2-ed-gsdrop').addEventListener('click', function (e) {
-      e.stopPropagation();
-      if (gsMenu) { gsClose(); return; }
-      var r = inGrid.parentNode.getBoundingClientRect();
-      gsMenu = document.createElement('div'); gsMenu.className = 'm2-cx m2-gs-menu'; gsMenu.setAttribute('role', 'menu');
-      [4, 8, 16, 32, 64].forEach(function (v) {
-        var b = document.createElement('button'); b.type = 'button'; b.textContent = String(v); b.setAttribute('role', 'menuitemradio'); b.setAttribute('aria-checked', String(v === gridSet.step));
-        b.addEventListener('click', function (ev) { ev.stopPropagation(); gsClose(); inGrid.value = String(v); inGrid.dispatchEvent(new Event('change')); });
-        gsMenu.appendChild(b);
-      });
-      document.body.appendChild(gsMenu);
-      var k = gsMenu.getBoundingClientRect().width / gsMenu.offsetWidth || 1;   // the page's own zoom: a fixed box is placed in its units
-      gsMenu.style.left = r.left / k + 'px'; gsMenu.style.top = (r.bottom + 2) / k + 'px';
-    });
-    document.addEventListener('pointerdown', function (e) { if (gsMenu && !gsMenu.contains(e.target) && !e.target.closest('#m2-ed-gsdrop')) gsClose(); }, true);
-    document.addEventListener('keydown', function (e) { if (gsMenu && e.key === 'Escape') { e.preventDefault(); gsClose(); } }, true);   // marked done: Escape closes the menu only
-    window.addEventListener('resize', gsClose);
     gridButtons();
     // Change identity's list, for any format's part: a submenu beside its menu item (r from the viewer's menu: the item's
     // box, the menu's sides mleft and mright, by the item, shut to call on closing), each kind by its name ({ name, own,
@@ -2665,7 +2684,7 @@ import { fromAdopt, diskDir, diskSync, groupMade, draftDrop, draftPut, folder, f
     addEventListener('pagehide', function () {
       try {
         if (!(on && V.chosen)) return;
-        var rec = { path: location.pathname, map: V.chosen.id,
+        var rec = { path: location.pathname, map: RK.key(V.chosen.id),   // under its ID (V.recKey)
           n: shared.selN.map(function (i) { return nodes2[i] && nodes2[i].id; }).filter(Boolean), e: shared.selE.map(function (i) { return edges2[i] && edges2[i].id; }).filter(Boolean) };
         var put = function (r) { sessionStorage.setItem('atlas-edit-sel', JSON.stringify(r)); };
         // a site map on GitHub: its version there as last saved; none while a save is waiting or under way (its sha not known yet)
@@ -3376,7 +3395,9 @@ import { fromAdopt, diskDir, diskSync, groupMade, draftDrop, draftPut, folder, f
           if (shared.F.ownName && !sq(n)) try { own = String(shared.F.ownName(n.id, true) || '').replace(/[\r\n]+/g, ' ').trim(); } catch (e) { own = ''; }   // a gate or another element the format names none
           o = by[n.id] = { kind: n.shape.kind + '|' + (r ? r.getAttribute('configuration') || r.localName : ''), sig: labs.concat(drawnText, [own]).join('\u0001'), name: own || labs.filter(Boolean)[0] || drawnText[0] || '', fp: fp };
         }
-        return { kind: o.kind, sig: o.sig, name: o.name, box: boxOf(i), up: n.up, z: drawn ? z[n.id] : i, skip: sq(n) };
+        var it = { kind: o.kind, sig: o.sig, name: o.name, box: boxOf(i), up: n.up, z: drawn ? z[n.id] : i, skip: sq(n) };
+        Object.defineProperty(it, 'open', { get: function () { return hidOpenFrame(g); } });   // asked of a cover only: a frame with no fill hides nothing inside it
+        return it;
       });
       var f = findHidden(items), places = [];
       f.stacks.forEach(function (g) { var front = g[g.length - 1]; places.push({ stack: true, at: front, hid: g.slice(0, -1).map(function (i) { return nodes2[i].id; }), name: items[front].name, key: 's' + g.map(function (i) { return nodes2[i].id; }).sort().join('|') }); });
@@ -3390,6 +3411,14 @@ import { fromAdopt, diskDir, diskSync, groupMade, draftDrop, draftPut, folder, f
       // opening and Move to website's question (the person saw the cover land)
       if (!hidBase) { hidBase = {}; places.forEach(function (q) { hidBase[q.key] = 1; }); }
       return r;
+    }
+    // an element drawn as an outline alone (a compartment with no fill, as the cytoplasm round the endoplasmic reticulum on
+    // the vitamin K map): its shape's fill as shown, the colour scheme's style included, none or fully clear
+    function hidOpenFrame(g) {
+      var sh = g && g.querySelector && g.querySelector(':scope > path, :scope > rect, :scope > ellipse, :scope > polygon, :scope > circle');
+      if (!sh) return false;
+      var cs = getComputedStyle(sh), f = cs.fill || '';
+      return f === 'none' || /^rgba\(.*,\s*0\)$/.test(f) || f === 'transparent' || parseFloat(cs.fillOpacity) === 0 || parseFloat(cs.opacity) === 0;
     }
     function hidBox(q) { var b = boxOf(q.at); return b; }
     function hidAt(P) {   // the marked place under a point of the map, the smallest first
@@ -3495,6 +3524,11 @@ import { fromAdopt, diskDir, diskSync, groupMade, draftDrop, draftPut, folder, f
       // the copies by their original, read once per paint (a select-all on Recon2 lights 5,535 reactions: a scan of
       // every copy per lit line froze the page)
       var copiesOf = null;
+      // each point's first line, read once per paint (a select-all lights every bend: a search of every line per bend)
+      var lineOfPt = null, ptLine = function () {
+        if (!lineOfPt) { lineOfPt = new Map(); edges2.forEach(function (e, k) { e.pts.forEach(function (p) { if (!lineOfPt.has(p)) lineOfPt.set(p, k); }); }); }
+        return lineOfPt;
+      };
       var blueG = function (g) {
         if (!copiesOf) { copiesOf = new Map(); shared.copies.forEach(function (c) { var l = copiesOf.get(c[1]); if (l) l.push(c); else copiesOf.set(c[1], [c]); }); }
         var cs = copiesOf.get(g) || [];
@@ -3525,8 +3559,8 @@ import { fromAdopt, diskDir, diskSync, groupMade, draftDrop, draftPut, folder, f
           // a sharp corner on a curved line is two points (twinsOf), one bend point to the person: one square, at their middle
           var bi = j - 1, inner = bi >= 0 && bi < e.pts.length;
           if (inner && bendLocked(e.id)) return;   // a line held by a part (a circle's): its bend points not its own to drag
-          if (inner && bi > 0 && twinsOf([e.pts[bi - 1]]).indexOf(e.pts[bi]) >= 0) return;
-          if (inner && bi + 1 < e.pts.length && twinsOf([e.pts[bi]]).indexOf(e.pts[bi + 1]) >= 0) q = [(q[0] + all[j + 1][0]) / 2, (q[1] + all[j + 1][1]) / 2];
+          if (inner && bi > 0 && twinsOf([e.pts[bi - 1]], ptLine()).indexOf(e.pts[bi]) >= 0) return;
+          if (inner && bi + 1 < e.pts.length && twinsOf([e.pts[bi]], ptLine()).indexOf(e.pts[bi + 1]) >= 0) q = [(q[0] + all[j + 1][0]) / 2, (q[1] + all[j + 1][1]) / 2];
           over.push('<rect class="m2-ed-bend"' + sw(0.5) + ' x="' + f1(sx(q[0]) - sq() / 2) + '" y="' + f1(sy(q[1]) - sq() / 2) + '" width="' + f1(sq()) + '" height="' + f1(sq()) + '"/>');
         });
       });
@@ -3983,7 +4017,7 @@ import { fromAdopt, diskDir, diskSync, groupMade, draftDrop, draftPut, folder, f
       if (!emptyClick()) return null;
       var tick = function (v) { return v ? '<span class="m2-cx-key" aria-hidden="true">\u2713</span>' : ''; };
       return [['Snap map to grid', snapMap], ['Repack all complexes', function () { pack([]); }],
-        ['Show grid', gridShow, tick(gridSet.shown), gridSet.shown], ['Snap to grid', gridSnap, tick(gridSet.snap), gridSet.snap]].concat(shared.F.mapItems && shared.F.mapItems() || []);   // and the format's own (CellDesigner: background pictures)
+        ['Show grid', gridShow, tick(gridSet.shown), gridSet.shown], ['Snap to grid', gridSnap, tick(gridSet.snap), gridSet.snap]].concat(shared.F.mapItems && shared.F.mapItems() || [], [annotateItem(propFmt(), null, warn)].filter(Boolean));   // and the format's own (CellDesigner: background pictures), then Annotate on the whole map
     };
     // a bend point put where the right click was on a line (as
     // CellDesigner's right click Add Anchor Point): the same new point a drag on the line makes, left

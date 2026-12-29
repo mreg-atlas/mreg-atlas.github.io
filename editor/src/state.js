@@ -124,6 +124,46 @@ export function cdDrawing(t) {
   while ((m = al.exec(t))) if (!ids.has(m[1])) return false;
   return true;
 }
+// the name a map's files are stored under (maps/<stem>.*, maps/extra/<stem>/, maps/colours/<stem>.json, published/<stem>.*):
+// its entry's stem (index.json; own.js privEntry, mineEntry; the public versions the page lists), never its key in the list.
+// A key is read through the list, a name no entry has is the name itself, an entry with no stem (an older index.json) its id
+export function stemOf(m) {
+  if (typeof m === 'string') m = (V && V.byId && V.byId[m]) || { stem: m };
+  return !m ? null : m.stem !== undefined ? m.stem : m.id;
+}
+// the key in the list of a key or a file name (atlas-app.html keyOf): a name no map has is the name itself
+export function keyOf(x) { return typeof x === 'string' && V && V.keyOf ? V.keyOf(x) : x; }
+// an object of records per map in the list, kept under each map's key and read, written and deleted by its key or by the
+// name its files have alike (a path, a places.tsv row and a map sent give the file name; a row of the list its key)
+export function byKey(t) {
+  var own = function (o, x) { return Object.prototype.hasOwnProperty.call(o, x); };
+  var at = function (o, x) { if (typeof x !== 'string') return null; var a = keyOf(x); if (own(o, a)) return a; if (own(o, x)) return x; var s = stemOf(x); return own(o, s) ? s : null; };
+  return new Proxy(t || {}, {
+    get: function (o, x) { var a = at(o, x); return a !== null ? o[a] : o[x]; },
+    set: function (o, x, v) { var a = typeof x === 'string' ? keyOf(x) : x, b = at(o, x); if (b !== null && b !== a) delete o[b]; o[a] = v; return true; },
+    has: function (o, x) { return at(o, x) !== null || x in o; },
+    deleteProperty: function (o, x) { var a; while ((a = at(o, x)) !== null) delete o[a]; return true; }
+  });
+}
+// a map's records under its ID (atlas-app.html keyLearn): the page's functions, or the list id alone on a page of before
+// them (an older page with this editor, as the tests route it into the live one)
+export var RK = {
+  key: function (id) { return V && V.recKey ? V.recKey(id) : id; },
+  id: function (k) { return V && V.recId ? V.recId(k) : k; },
+  in: function (o) { return V && V.recIn ? V.recIn(o) : o; },
+  out: function (o) { return V && V.recOut ? V.recOut(o) : o; },
+  when: function (fn) { if (V && V.recWhen) V.recWhen(fn); }
+};
+// a store's object read back with each map under its list id (V.recIn: a record kept under the map's ID taken first),
+// changed in place, so the module holding it keeps its reference; whether a key changed
+export function recInPlace(o) {
+  if (!o || !V || !V.recIn) return false;
+  var n = RK.in(o), ch = Object.keys(o).length !== Object.keys(n).length || Object.keys(n).some(function (k) { return !(k in o); });
+  if (!ch) return false;
+  Object.keys(o).forEach(function (k) { delete o[k]; }); Object.assign(o, n);
+  return true;
+}
+export function filePath(dir, stem, ext) { return dir + '/' + stem + (ext || ''); }   // every path of a map's files, from its stem (stemOf): release/stored-paths.js refuses any other
 export function formatOfText(t) { return inOrder().find(function (f) { return f.reads(t); }) || null; }
 export function formatOfMap(m) { return inOrder().find(function (f) { return f.entry(m); }) || null; }
 export function setV(v) { V = v; Object.keys(LIFETIMES).forEach(reset); }   // every field present from the start

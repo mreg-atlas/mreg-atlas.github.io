@@ -639,7 +639,7 @@
     own.forEach(function (id) { T.set(S.arc[id], 'id', id); });
     return T.text();
   }
-  function writeAll(t, gtext, opt) { return beadsOut(shapesOut(bendsOut(idsOut(refsOut(countsOut(nest(write0(t, gtext, opt), gtext, opt, t), gtext, opt, t), gtext, opt), gtext, opt), gtext, opt, t), gtext, opt), gtext, opt); }
+  function writeAll(t, gtext, opt) { return noteLinesOut(beadsOut(shapesOut(bendsOut(idsOut(refsOut(countsOut(nest(write0(t, gtext, opt), gtext, opt, t), gtext, opt, t), gtext, opt), gtext, opt), gtext, opt, t), gtext, opt), gtext, opt), gtext, opt); }
 
   // ---------- association and dissociation in a file's style ----------
   // A process made in the editor (its id not in the file it was opened from) is written as an association or a
@@ -2107,7 +2107,8 @@
   //   variables SV_H and units UNIT_H high, widths from their text (fileIconSize's rule; a state variable of up to two
   //   characters a circle SV_H across), at the same place relative to
   //   their glyph's box (a side's icons that would touch laid along it 2 apart); an activity's unit where the editor
-  //   draws it (afUnitBox). A process's or gate's ports ANT from its side; a line's end at a resized box on the same side of
+  //   draws it (afUnitBox). A submap's terminals on the edge of its new box (the box wide or high enough for its terminals on
+  //   opposite sides and its name between them), on their side, at their place along it scaled. A process's or gate's ports ANT from its side; a line's end at a resized box on the same side of
   //   it (edgeEnd), one at a moved port moved with it. Line and border widths in
   //   the styles: 2 where the commonest width times f is 1.5 or more, else 1; a width 2.5 times the commonest or more
   //   keeps its weight, times f, as a whole number. Fonts: a name NAME_FONT plain, a state variable's and a unit's text
@@ -2117,6 +2118,14 @@
   var STD_ROW = /^(macromolecule|nucleic acid feature|unspecified entity|perturbing agent|biological activity|simple chemical|phenotype|submap|tag)$/;
   var STD_NAMED = /^(macromolecule|nucleic acid feature|unspecified entity|perturbing agent|biological activity|simple chemical|phenotype|submap|tag|complex|terminal)$/;
   function nameFits(txt) { return Math.ceil(Math.max.apply(null, String(txt || '').split('\n').map(function (x) { return nameWidth(x.trim(), NAME_FONT); })) + 2 * NAME_PAD * NAME_FONT); }
+  // a submap's terminal's side (0 left, 1 right, 2 top, 3 bottom): the one its way points away from, else the side of box o
+  // nearest it
+  function tSide(c, b, o) {
+    var k = { right: 0, left: 1, down: 2, up: 3 }[c.getAttribute('orientation') || ''];
+    if (k != null) return k;
+    var d = [b[0] - o[0], o[0] + o[2] - b[0] - b[2], b[1] - o[1], o[1] + o[3] - b[1] - b[3]].map(Math.abs);
+    return d.indexOf(Math.min.apply(null, d));
+  }
   function standardSizes(t, opt) {
     var S = sbgn(t, opt), all = S.doc.getElementsByTagName('*'), T = new Tags(t, S.doc), ns = S.doc.documentElement.namespaceURI;
     var cls = function (el) { return (el.getAttribute('class') || '').replace(/ multimer$/, ''); };
@@ -2157,9 +2166,12 @@
         (ry < 0.25 ? side.t : ry > 0.75 ? side.b : side.o).push({ bb: kid(c, 'bbox'), w: sz[0], h: sz[1], rx: rx, ry: ry });
       });
       var need = function (L) { return L.reduce(function (s, q) { return s + q.w; }, 0) + 2 * (L.length + 1); };
-      if (P && STD_ROW.test(cls(el))) {   // wide enough for the icons along its top and bottom
-        var wn = Math.ceil(Math.max(need(side.t), need(side.b))), n0 = P[1];
-        if (wn > n0[2]) P[1] = [n0[0] + n0[2] / 2 - wn / 2, n0[1], wn, n0[3]];
+      if (P && STD_ROW.test(cls(el))) {   // wide enough for the icons along its top and bottom (a submap: and high and wide enough for each terminal on its side)
+        var tl = [0, 0, 0, 0], nm = kid(el, 'label'), nt = nm ? nm.getAttribute('text') || '' : '';   // the deepest terminal on each side (left, right, top, bottom)
+        if (cls(el) === 'submap') kids(el, 'glyph').forEach(function (c) { var b = c.getAttribute('class') === 'terminal' && B(c), j; if (b && b[2] > 0 && b[3] > 0) { j = tSide(c, b, pb); tl[j] = Math.max(tl[j], Math.ceil(Math.max(b[2], b[3]))); } });
+        var nh = Math.ceil((nt.split('\n').length * 1.2 + 2 * NAME_PAD) * NAME_FONT);   // the name's lines, as tall as nameFits is wide
+        var wn = Math.max(Math.ceil(Math.max(need(side.t), need(side.b))), tl[0] || tl[1] ? tl[0] + tl[1] + nameFits(nt) : 0), hn = Math.max(P[1][3], tl[2] || tl[3] ? tl[2] + tl[3] + nh : 0), n0 = P[1];
+        if (wn > n0[2] || hn > n0[3]) P[1] = [n0[0] + n0[2] / 2 - Math.max(wn, n0[2]) / 2, n0[1] + n0[3] / 2 - hn / 2, Math.max(wn, n0[2]), hn];
       }
       var pn = P ? P[1] : pb;
       if (act) { var z = afUnitBox(pn, fileUnit(el), unitText(act)); if (z) own.set(kid(act, 'bbox'), z); }
@@ -2174,6 +2186,23 @@
       });
     });
     nb.forEach(function (P, el) { own.set(kid(el, 'bbox'), P[1]); });
+    // a resized submap's terminals on the edge of its new box, as the editor keeps them through a resize (termScaled, onSide):
+    // its place along the side scaled with the box, on the side its way points away from (the nearest where the file
+    // gives none), inside and touching it; tsh: each one's shift, the ends of its lines moved with it
+    var tsh = {};
+    nb.forEach(function (P, el) {
+      if (cls(el) !== 'submap') return;
+      var o = P[0], q = P[1];
+      kids(el, 'glyph').forEach(function (c) {
+        var b = c.getAttribute('class') === 'terminal' && B(c);
+        if (!b || !(b[2] > 0 && b[3] > 0)) return;
+        var rx = o[2] ? (b[0] + b[2] / 2 - o[0]) / o[2] : 0.5, ry = o[3] ? (b[1] + b[3] / 2 - o[1]) / o[3] : 0.5, s = [q[0] + rx * q[2] - b[2] / 2, q[1] + ry * q[3] - b[3] / 2, b[2], b[3]];
+        var k = tSide(c, b, o), L = Math.max(b[2], b[3]), S = Math.min(b[2], b[3]), clamp = function (v, lo, hi) { return Math.max(lo, Math.min(v, Math.max(lo, hi))); };
+        var nt = k < 2 ? [k ? q[0] + q[2] - L : q[0], clamp(s[1] + s[3] / 2 - S / 2, q[1], q[1] + q[3] - S), L, S] : [clamp(s[0] + s[2] / 2 - S / 2, q[0], q[0] + q[2] - S), k === 3 ? q[1] + q[3] - L : q[1], S, L];
+        own.set(kid(c, 'bbox'), nt);
+        if (c.getAttribute('id')) tsh[c.getAttribute('id')] = [nt[0] + nt[2] / 2 - b[0] - b[2] / 2, nt[1] + nt[3] / 2 - b[1] - b[3] / 2];
+      });
+    });
     // a resized process's or gate's ports ANT from its side; the lines' ends at a resized box or a moved port
     var moved = {}, glyphOf = {};
     nb.forEach(function (P, el) {
@@ -2196,6 +2225,7 @@
         var x = sc(e.getAttribute('x')), y = sc(e.getAttribute('y'));
         if (moved[id] && Math.abs(moved[id][1][0] - moved[id][0][0]) + Math.abs(moved[id][1][1] - moved[id][0][1]) > 5e-4) { var m = moved[id]; pts.set(e, Math.abs(x - m[0][0]) < 1 && Math.abs(y - m[0][1]) < 1 ? m[1] : [x + m[1][0] - m[0][0], y + m[1][1] - m[0][1]]); }
         else if (P) pts.set(e, edgeEnd(x, y, P[0], P[1]));
+        else if (tsh[id]) pts.set(e, [x + tsh[id][0], y + tsh[id][1]]);
       });
     });
     // every other place and size times f
@@ -4972,6 +5002,51 @@
     var ind = T.indent(g) + '  ', st = T.at.get(g)[1];
     T.ed.push([st, st, '\n' + ind + '<' + pre + 'notes>\n' + ind + '  <html xmlns="http://www.w3.org/1999/xhtml">\n' + ind + '    <body>' + line + '</body>\n' + ind + '  </html>\n' + ind + '</' + pre + 'notes>']);
   }
+  // A line of the glyph's notes by its key (Annotated automatically:), the node property of that name in the editor's
+  // GraphML holding its text: written into the notes at save as ptmWrite writes the PTM line, the line replaced where
+  // its key starts one, else added at the end of the notes' body, the notes made where missing
+  var NOTE_LINES = ['Annotated automatically:'];
+  function noteLineOf(T, g, key) {
+    var nt = kid(g, 'notes'), p = { notes: nt, found: false };
+    if (!nt) return p;
+    p.s0 = T.at.get(nt)[0]; p.s1 = T.end(nt); p.raw = T.t.slice(p.s0, p.s1);
+    var re = new RegExp('(^|>|\\n)[ \\t]*(' + key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '[^\\n<]*)'), m = re.exec(p.raw);
+    if (m) { p.found = true; p.i = m.index + m[0].length - m[2].length; p.j = m.index + m[0].length; }
+    return p;
+  }
+  function noteLineWrite(T, g, key, words, pre) {
+    var p = noteLineOf(T, g, key), line = esc(key + ' ' + words);
+    if (p.notes) {
+      var raw = p.raw, out;
+      if (p.found) out = raw.slice(0, p.i) + line + raw.slice(p.j);
+      else {
+        var said = /\S/.test(raw.replace(/<[^>]*>/g, '')), m = raw.match(/<\/([\w.-]+:)?body\s*>/) || raw.match(/<\/([\w.-]+:)?html\s*>/) || raw.match(/<\/([\w.-]+:)?notes\s*>$/);
+        out = raw.slice(0, m.index) + (said ? '\n' : '') + line + raw.slice(m.index);
+      }
+      if (out !== raw) T.ed.push([p.s0, p.s1, out]);
+      return;
+    }
+    var ind = T.indent(g) + '  ', st = T.at.get(g)[1];
+    T.ed.push([st, st, '\n' + ind + '<' + pre + 'notes>\n' + ind + '  <html xmlns="http://www.w3.org/1999/xhtml">\n' + ind + '    <body>' + line + '</body>\n' + ind + '  </html>\n' + ind + '</' + pre + 'notes>']);
+  }
+  function noteLinesOut(st, gtext, opt) {   // writeAll's step: each glyph's note lines set in the editor's GraphML, into its notes
+    NOTE_LINES.forEach(function (key) {
+      if (gtext.indexOf('"' + key + '"') < 0) return;
+      var G = gml(gtext, opt), k = refKey(G, key), S = sbgn(st, opt), T = null, crlf = st.indexOf('\r\n') >= 0;
+      Object.keys(S.glyph).forEach(function (id) {
+        var d = G.node[id] && refData(G, id, k), v = d ? (d.textContent || '').trim() : '';
+        if (!v) return;
+        T = T || new Tags(st, S.doc);
+        var e0 = T.ed.length, g = S.glyph[id].el;
+        noteLineWrite(T, g, key, v, g.prefix ? g.prefix + ':' : '');
+        if (crlf) for (var j = e0; j < T.ed.length; j++) T.ed[j][2] = T.ed[j][2].replace(/\r?\n/g, '\r\n');
+      });
+      if (T) st = T.text();
+    });
+    return st;
+  }
+  //   noteLine(g, id, key, words, opt) -> g with the glyph's note line key (NOTE_LINES) set to words, written at save
+  function noteLine(t, id, key, words, opt) { return setProp(t, id, key, words, false, opt); }
   function svsOf(g) { return kids(g, 'glyph').filter(function (c) { return c.getAttribute('class') === 'state variable'; }); }
   // A site not drawn is kept as an RDF statement on its entity glyph, bqbiol:hasProperty with the link
   // urn:sbgn:site:<state variable id>:<value>@<site>, the place other editors keep (Newt keeps an RDF statement with any link,
@@ -5058,7 +5133,7 @@
     return out;
   }
   function refKeyOf(link) {   // a link of the file as db:id, null where it is no identifiers.org link or MIRIAM URN
-    var m = /^urn:miriam:([\w.]+):(.+)$/.exec(link) || /^https?:\/\/identifiers\.org\/(?:([\w.]+)\/|([\w.]+):)(.+)$/i.exec(link);
+    var m = /^urn:miriam:([\w.-]+):(.+)$/.exec(link) || /^https?:\/\/identifiers\.org\/(?:([\w.-]+)\/|([\w.-]+):)(.+)$/i.exec(link);
     if (!m) return null;
     var db = (m.length > 3 ? m[1] || m[2] : m[1]).toLowerCase(), id = m.length > 3 ? m[3] : m[2];
     try { id = decodeURIComponent(id); } catch (e) {}
@@ -5176,8 +5251,10 @@
   //   idsOf(g, st, id) -> [{ q, key, link }]: every link of the glyph's own description in st (q its qualifier as
   //     written), every db:id under bqbiol:is replaced by the Identity property where it is set
   //   setIds(g, id, keys, opt, local) -> g with the property set to keys (an array); local 'hasVersion': a family's
-  //     members, the property Identity versions, written under bqbiol:hasVersion the same way
-  var BQM = 'http://biomodels.net/model-qualifiers/', IDS = 'Identity', ID_Q = { is: 'Identity', hasVersion: 'Identity versions' }, IDS_DB = ['uniprot', 'hgnc', 'hgnc.symbol', 'chebi', 'go', 'mesh'], IDS_LINK = { uniprot: 'uniprot:', hgnc: 'hgnc:', 'hgnc.symbol': 'hgnc.symbol:', chebi: '', go: '', mesh: 'mesh:' };
+  //     members, the property Identity versions, written under bqbiol:hasVersion the same way; local 'isEncodedBy' (a protein's
+  //     gene: HGNC, NCBI Gene, Ensembl, RefSeq) and 'hasProperty' (its EC numbers) the same, properties Identity encoded
+  //     by and Identity properties (a site's urn:sbgn:site: link under bqbiol:hasProperty has no key, so it is kept)
+  var BQM = 'http://biomodels.net/model-qualifiers/', IDS = 'Identity', ID_Q = { is: 'Identity', hasVersion: 'Identity versions', isEncodedBy: 'Identity encoded by', hasProperty: 'Identity properties' }, IDS_DB = ['uniprot', 'hgnc', 'hgnc.symbol', 'chebi', 'go', 'mesh'], IDS_LINK = { uniprot: 'uniprot:', hgnc: 'hgnc:', 'hgnc.symbol': 'hgnc.symbol:', chebi: '', go: '', mesh: 'mesh:' };
   function idKeyOf(link) {   // refKeyOf's db:id with CellDesigner's obo. names as identifiers.org's, ChEBI's and GO's prefix in the id, HGNC's not
     var m = /^https?:\/\/identifiers\.org\/(CHEBI|GO):(.+)$/i.exec(link), k = m ? m[1].toLowerCase() + ':' + m[2] : refKeyOf(link);
     if (!k) return null;
@@ -5849,7 +5926,7 @@
               moveInto: moveInto, connect: connect, reversible: reversible, reversibility: reversibility, arcRemove: arcRemove, arcKind: arcKind, GATE: GATE, ARROW: ARROW, MODULATIONS: ['stimulation', 'catalysis', 'inhibition', 'necessary stimulation', 'modulation'],
               activity: activity, activities: activities, proteinBoxes: proteinBoxes, choices: choices, setChoice: setChoice, circlesOf: circlesOf, setCircles: setCircles, circlesCheck: circlesCheck, graphmlCircles: graphmlCircles, setGraphmlCircles: setGraphmlCircles, circlesIn: circlesIn, graphmlCirclesCheck: graphmlCirclesCheck, flatForm: flatForm, roundForm: roundForm, choiceProps: choiceProps, colourProps: colourProps, follow: follow, setPropsAll: setPropsAll, afUnitBox: afUnitBox, afUnitFont: afUnitFont, isAf: isAf, afShape: afShape, mapKind: mapKind, turn: turn, pdOnly: pdOnly, unitFor: unitFor, fillFor: fillFor, AF_ARC: AF_ARC, UNITS: Object.keys(UNIT_CLS).filter(function (u) { return u && u !== 'perturbation'; }), unitClass: actCls,
               way: way, wayOfR: function (r) { return cfgOf(r) === 'Tag' ? wayOf(r) : null; }, wayOf: function (t, id, opt) { var G = gml(t, opt); return isTag(G, id) ? wayOf(G.node[id].geo.parentNode) : null; }, terminal: terminal,
-              countOf: countOf, countsOf: countsOf, recount: recount, refsOf: refsOf, setRefs: setRefs, refsAbout: refsAbout, idsOf: idsOf, setIds: setIds, countsAt: countsAt, countLens: lineLens, countMove: countMove, countsPlace: countsPlace, countOn: countOn, countAlong: countAlong, sitesIn: sitesIn, sitesState: sitesState, siteOf: siteOf, sitesOut: sitesOut, graphmlSites: graphmlSites, graphmlSitesState: graphmlSitesState, membersOut: membersOut, membersSaid: membersSaid, Tags: Tags, repr: repr, num: num };   // Tags, repr and num serve sbml_edit.js too
+              countOf: countOf, countsOf: countsOf, recount: recount, refsOf: refsOf, setRefs: setRefs, refsAbout: refsAbout, idsOf: idsOf, setIds: setIds, noteLine: noteLine, NOTE_LINES: NOTE_LINES, countsAt: countsAt, countLens: lineLens, countMove: countMove, countsPlace: countsPlace, countOn: countOn, countAlong: countAlong, sitesIn: sitesIn, sitesState: sitesState, siteOf: siteOf, sitesOut: sitesOut, graphmlSites: graphmlSites, graphmlSitesState: graphmlSitesState, membersOut: membersOut, membersSaid: membersSaid, Tags: Tags, repr: repr, num: num };   // Tags, repr and num serve sbml_edit.js too
   // the changes that add, change or take away state variables, then every state variable at the map's width (svFit):
   // an icon at its file's size (an SBGN-ML map's, opt.file) is not at the map's width, so svFit leaves it. A draft read over an older GraphML ends with its icons as the reader draws the
   // file (iconsBack); the editor takes them so after a change to them (editor/src/sbgn.js iconsSettle)

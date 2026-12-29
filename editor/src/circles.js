@@ -1105,7 +1105,7 @@ import { livePose, poseNodes, unshift } from './live.js';
       if ((all || document.activeElement !== f) && f.value !== d) f.value = d;
       B.querySelector('#m2-ed-cmin').value = String(Math.round(2 * floorOf(c) * 100) / 100);
       var g = B.querySelector('#m2-ed-cstep'), sv = String(+stepOf(c).toFixed(2));
-      g.closest('tr').hidden = !ringsOn();   // the Ring step row only with the circle grid ticked
+      g.closest('tr').hidden = !ringsOn();   // the Ring step row with the circle grid, which follows the square grid
       if ((all || document.activeElement !== g) && g.value !== sv) g.value = sv;
       m.firstChild.textContent = note; m.hidden = !note;
     }
@@ -1437,18 +1437,24 @@ import { livePose, poseNodes, unshift } from './live.js';
       if (!out && d.gy && Math.abs(u[1]) > 0.05) { var t2 = (cur[1] - C[1]) / u[1], Q2 = [C[0] + u[0] * t2, cur[1]]; if (t2 > 0 && Math.hypot(Q2[0] - b.q[0], Q2[1] - b.q[1]) <= T) out = { Q: Q2, ax: 'y' }; }
       return out;
     }
-    // the radial line drawn: 60 px on screen past each end of the stretch between the member's end E and the point, so it
-    // reads as pointing at the centre and shows past a node's own shape (a node is about 40 across); never past the centre, so a large circle shows no line across its inside. The first
-    // end on E's side, the second on the point's.
-    function spoke(C, u, E, at) {
-      var e = (E[0] - C[0]) * u[0] + (E[1] - C[1]) * u[1], s = (at[0] - C[0]) * u[0] + (at[1] - C[1]) * u[1];
-      var px = 60 / (V.z * V.pz()), lo = Math.max(Math.min(e, s) - px, 0), hi = Math.max(e, s) + px;
+    // the radial line drawn past each end of the stretch between the member's end E and the point, counted from the edge
+    // of what sits there (half: the moved node's half size along u; E and a bend point are points): 50 px on screen past
+    // the inner end, toward the centre, 20 px past the outer end, so the longer side shows the direction and a wide node
+    // never hides an end; never past the centre, so a large circle shows no line across its inside. The first end on E's
+    // side, the second on the point's.
+    function spoke(C, u, E, at, half) {
+      var e = (E[0] - C[0]) * u[0] + (E[1] - C[1]) * u[1], s = (at[0] - C[0]) * u[0] + (at[1] - C[1]) * u[1], k = 1 / (V.z * V.pz()), h = half || 0;
+      var lo = Math.max(Math.min(e, s) - 50 * k - (s < e ? h : 0), 0), hi = Math.max(e, s) + 20 * k + (s > e ? h : 0);
       var A = [C[0] + u[0] * lo, C[1] + u[1] * lo], B = [C[0] + u[0] * hi, C[1] + u[1] * hi];
       return s >= e ? [A, B] : [B, A];
     }
     // a node held on its circle (snap) and joined to a member of another circle: slid along its own rail to where that
     // member's radial line crosses the rail, within 6 px on screen along it, the radial line drawn; held before its
     // neighbours as any slide (held), else left where snap put it
+    function halfAlong(i, u) {   // node i's half size along the unit direction u, from its box
+      var b = boxOf(i);
+      return Math.abs(u[0]) * b[2] / 2 + Math.abs(u[1]) * b[3] / 2;
+    }
     function ringRadial(d) {
       if (d.n == null || !railed1 || railed1.i !== d.n || railed1.k !== snapAt) return;
       var L = list(), i = d.n, c = L[snapAt], C = circleOf(c), T = 6 / V.z, b = boxOf(i);
@@ -1483,7 +1489,7 @@ import { livePose, poseNodes, unshift } from './live.js';
       if (h == null || diff(h, best.a) > 1e-6) return;   // no room there: the slide as it was
       var to = spot(C, i, best.a);
       d.dx = Math.round((to[0] - b[0] - b[2] / 2) * 100) / 100; d.dy = Math.round((to[1] - b[1] - b[3] / 2) * 100) / 100;
-      d.guides = [[best.o.E, to]]; d.lines = [spoke(best.o.C, best.u, best.o.E, to)]; d.marks = []; d.ext = []; d.crosses = [];
+      d.guides = [[best.o.E, to]]; d.lines = [spoke(best.o.C, best.u, best.o.E, to, halfAlong(i, best.u))]; d.marks = []; d.ext = []; d.crosses = [];
     }
     function radial(d, e) {
       if (!active() || e.altKey || e.ctrlKey || !mv) return;
@@ -1545,7 +1551,7 @@ import { livePose, poseNodes, unshift } from './live.js';
         var cx = bst && !gp ? crossAxis(bst, cur, d, T) : null;   // an equal gap on the circle goes before a level or upright guide
         if (!bst && !gp) return;
         to = cx ? cx.Q : gp ? gp.at : bst.q; keepAx = cx && cx.ax;
-        if (bst) { lines.push(spoke(bst.o.C, bst.u, bst.o.E, to)); guides.push([bst.o.E, to]); }
+        if (bst) { lines.push(spoke(bst.o.C, bst.u, bst.o.E, to, d.n != null ? halfAlong(d.n, bst.u) : 0)); guides.push([bst.o.E, to]); }
       }
       d.dx = Math.round((to[0] - base[0]) * 100) / 100; d.dy = Math.round((to[1] - base[1]) * 100) / 100;
       d.ringHold = mp ? 'mirror' : gp ? 'gap' : 'radial';   // what held it, for the circle grid (ringSnap), with the mirror line used and the radial line within reach (its circle centre, member end and the pointer's place on it), also under a mirror or a gap: the ring's crossing falls back to it
@@ -1606,11 +1612,11 @@ import { livePose, poseNodes, unshift } from './live.js';
       return spokeX(c, q.R, a) || q.at;
     }
     function ringsN(s) { return Math.min(200, Math.max(1, Math.round(REACH / s))); }   // rings on each side: as many as reach REACH
-    function ringsOn() { try { return localStorage.getItem('atlas-circle-grid') === 'on'; } catch (e) { return false; } }   // Settings, Editing, Circle grid: off by default
+    function ringsOn() { return true; }   // the circle grid follows the square grid: drawn with Grid shown, snapped to with Snap on
     function ringsOfC(c) { var s = stepOf(c), n = ringsN(s), o = []; for (var k = -Math.floor(c.r / s); k <= n; k++) if (k && c.r + k * s >= s) o.push([c.r + k * s, k]); return o; }   // out to REACH, and inside all the way in
     function ringPaint(cx, scr, z) {   // in the square grid's own greys, which is not drawn within the band (look B of book/circle-grid-looks.html); the rail a step stronger, behind the drawing
       if (!active() || !ringsOn()) return;
-      var dk = document.documentElement.getAttribute('data-theme') === 'dark', rgb = dk ? '255,255,255' : '0,0,0', A = dk ? [0.09, 0.16, 0.26, 0.36] : [0.07, 0.13, 0.22, 0.32];   // the grid's finer and stronger lines, the rail, the dragged node's ring
+      var dk = /^(cast-iron|dark-flat)$/.test(document.documentElement.getAttribute('data-theme')), rgb = dk ? '255,255,255' : '0,0,0', A = dk ? [0.09, 0.16, 0.26, 0.36] : [0.07, 0.13, 0.22, 0.32];   // the grid's finer and stronger lines, the rail, the dragged node's ring
       var L = list(), nd = nDrag && nDrag.n != null && !nDrag.ringFree && mv && mv.n && mv.n.size === 1 && gridSet.snap && snapAt < 0 ? nDrag : null, kd = nd ? ringOwner(nd.n, L) : -1;   // a node that follows a circle's rings, being dragged (not with Shift, Alt or Ctrl, nor coming onto a circle)
       if (!L.length) return;   // no circle: nothing to draw (frontOf answers 0 for an empty list)
       var sq = squareDrag(L), fa = sq ? 0.35 : 1;   // a node that follows the square grid being dragged: the square grid over the bands, the rings faded
@@ -1775,7 +1781,7 @@ import { livePose, poseNodes, unshift } from './live.js';
       if (rad) {   // along the radial line to the ring: an axis guide it crossed let go, the radial guide drawn to the new place
         var u = [to[0] - c.x, to[1] - c.y], lu = Math.hypot(u[0], u[1]), E = d.ringE;
         d.gx = d.gy = false; d.marks = []; d.ext = []; d.crosses = [];
-        if (E && lu > 1e-6) { u = [u[0] / lu, u[1] / lu]; d.guides = [[E, to]]; d.lines = [spoke([c.x, c.y], u, E, to)]; }
+        if (E && lu > 1e-6) { u = [u[0] / lu, u[1] / lu]; d.guides = [[E, to]]; d.lines = [spoke([c.x, c.y], u, E, to, halfAlong(d.n, u))]; }
       } else if (d.gx || d.gy) {   // a level or upright guide holding: the ring's crossing with it, the nearer one; both holding, only a guide through a node joined to it (carbamoyl phosphate level with CPS1's process: book/circle-grid-ring-80), the nearer crossing, the other let go; else the grid's place
         var hit = null, both = d.gx && d.gy, nb = both ? (ringNbs()[d.n] || []) : [], ix = both ? idx() : null;
         [0, 1].forEach(function (ax) {
@@ -2592,7 +2598,7 @@ import { livePose, poseNodes, unshift } from './live.js';
     ownSels.push(function () { return sel >= 0 && active(); });   // the map's own block hidden while a circle is selected (create.js palShow)
     ownMenus.push(ownAt); ownCursors.push(cursor);
     ownClips.push({ out: clipOwn, del: remove, put: pasteOwn, why: function () { return noteSays('ring').refuse ? 'Not pasted (this map takes no circle).' : null; } });
-    window.addEventListener('m2-circle-grid', function () { angDef = null; if (active()) { propsMark(list(), true); paint(); } });   // Settings' Circle grid ticked or unticked: the Ring step row and the marks again
+    window.addEventListener('m2-circle-grid', function () { angDef = null; if (active()) { propsMark(list(), true); paint(); } });   // Settings' Angle step changed: the spokes and the marks again
     window.addEventListener('pointerdown', down, true);
     window.addEventListener('pointerup', up, true);
     window.addEventListener('keydown', function (e) {   // Delete or Backspace removes the selected circle, Esc lets it go
